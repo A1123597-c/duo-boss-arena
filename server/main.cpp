@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <vector>
 #include <sstream>
+#include <random>
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -25,6 +26,10 @@ struct Player {
     bool local = false, grounded = true;
     double height = 0, vy = 0;
     int facing = 1;
+    int skill_ready = 0;
+    int dodge_ready = 0;
+    int dodge_until = 0;
+    bool invincible = false;
     std::chrono::steady_clock::time_point next_attack{};
 };
 using Room = std::array<Player, 3>;
@@ -111,9 +116,22 @@ void admit(SOCKET incoming, Room& players) {
 
 void handle_command(Room& players, Player& sender, char command, Encounter& encounter) {
     if (command == 'C') {
+        if (!sender.combat) {
+            const auto seat = &sender - players.data();
+            for (auto& effect : encounter.effects) effect.hit_players[seat] = false;
+        }
         sender.combat = true;
         send_level(sender);
         send_all(sender.socket,world_state(players,encounter));
+    } else if (command == 'K' && sender.combat) {
+        cast_skill(players, sender, encounter);
+    } else if ((command == 'E' || command == '<' || command == '>') && sender.combat) {
+        int direction = sender.facing;
+        if (command == '<') direction = -1;
+        if (command == '>') direction = 1;
+        start_dodge(sender, direction, encounter);
+    } else if (command == 'I' && sender.combat && sender.hp > 0) {
+        sender.invincible = !sender.invincible;
     } else if (command == 'U' && sender.combat && sender.hp>0 && sender.grounded) {
         sender.vy=8.2;
         sender.grounded=false;
@@ -128,7 +146,7 @@ void handle_command(Room& players, Player& sender, char command, Encounter& enco
         sender.wants_roster = true;
         publish(players);
     } else if (command == 'L' || command == 'R') {
-        if (sender.hp<=0) return;
+        if (sender.hp <= 0 || encounter.tick < sender.dodge_until) return;
         sender.facing = command == 'R' ? 1 : -1;
         sender.x = std::clamp(sender.x + (command == 'R' ? 1 : -1), -100, 100);
         publish(players, true);

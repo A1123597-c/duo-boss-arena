@@ -22,12 +22,31 @@ struct Enemy {
     int hp;
     bool boss;
     int facing = -1, windup = 0, cooldown = 24, swings = 0;
+    bool shock = false, next_shock = false;
+    int shock_slot = -1;
+    int root_ticks = 0, stagger_ticks = 0;
 };
 enum Phase { waiting, wave, intermission, guardian, won, lost };
+enum class EffectKind : char { blade = 'B', sigil = 'S', shock = 'P' };
+struct SkillEffect {
+    int id;
+    EffectKind kind;
+    Phase cast_phase;
+    double x, y;
+    int damage, lifetime;
+    double range;
+    int age = 0, direction = 0, target_index = -1;
+    std::vector<size_t> hit_enemies;
+    std::array<bool, 3> hit_players{};
+};
+
 struct Encounter {
     Phase phase = waiting;
     std::vector<Enemy> enemies;
     int delay = 0, bonus = 0;
+    int tick = 0, next_effect_id = 1;
+    std::vector<SkillEffect> effects;
+    std::mt19937 random{std::random_device{}()};
 };
 double xpos(const Room& room, const Player& p) {
     constexpr double spawn[] = {-2.25,2.25,0};
@@ -36,14 +55,30 @@ double xpos(const Room& room, const Player& p) {
 void broadcast(Room& room, const std::string& line) {
     for (auto& p : room) if (connected(p) && p.combat) send_all(p.socket,line);
 }
+#include "combat_skills.h"
+
 std::string world_state(const Room& room, const Encounter& e) {
     std::ostringstream out;
     out.precision(4);
     out << "WORLD " << e.phase << ' ' << e.bonus;
-    for (const auto& p : room) out << ' ' << p.height << ':' << p.hp << ':' << p.facing;
-    for (const auto& m : e.enemies)
-        out << ' ' << m.x << ':' << floor_at(m.x,0,false) << ':' << m.hp << ':' << m.facing << ':' << m.swings << ':' << m.boss;
-    return out.str()+"\n";
+    for (const auto& p : room) {
+        out << ' ' << p.height << ':' << p.hp << ':' << p.facing
+            << ':' << ticks_left(p.dodge_until, e) << ':' << ticks_left(p.skill_ready, e)
+            << ':' << ticks_left(p.dodge_ready, e) << ':' << p.invincible;
+    }
+    for (const auto& m : e.enemies) {
+        out << ' ' << m.x << ':' << floor_at(m.x,0,false) << ':' << m.hp << ':' << m.facing
+            << ':' << m.swings << ':' << m.boss << ':' << m.shock << ':' << m.windup
+            << ':' << m.root_ticks << ':' << m.stagger_ticks;
+    }
+    // The complete effect list lets late joiners see a spell already in flight.
+    out << "\nFX";
+    for (const auto& fx : e.effects) {
+        out << ' ' << fx.id << ':' << static_cast<char>(fx.kind) << ':' << fx.x << ':' << fx.y
+            << ':' << fx.direction << ':' << fx.age << ':' << fx.lifetime << ':' << fx.range;
+    }
+    out << '\n';
+    return out.str();
 }
 void send_level(Player& p) {
     std::ostringstream out;
@@ -54,7 +89,7 @@ void send_level(Player& p) {
 }
 void strike(Room& room, Player& p, Encounter& e) {
     auto now = std::chrono::steady_clock::now();
-    if (p.hp <= 0 || now < p.next_attack) return;
+    if (p.hp <= 0 || e.tick < p.dodge_until || now < p.next_attack) return;
     p.next_attack = now + std::chrono::milliseconds(380);
     broadcast(room,"ATK "+std::to_string(&p-room.data()+1)+" "+std::to_string(p.facing)+"\n");
     double nearest = p.role=='M' ? 5.0 : 1.85;
@@ -68,9 +103,15 @@ void strike(Room& room, Player& p, Encounter& e) {
     }
     if (target) target->hp = (std::max)(0,target->hp-25-e.bonus);
 }
-void simulate(Room& room, Encounter& e) {
+void advance_players(Room& room, Encounter& e) {
+    bool moved = false;
     for (auto& p : room) {
         if (!connected(p) || !p.combat) continue;
+        if (p.hp > 0 && e.tick < p.dodge_until) {
+            const int next_x = std::clamp(p.x + 2 * p.facing, -100, 100);
+            moved |= next_x != p.x;
+            p.x = next_x;
+        }
         const double x = xpos(room,p);
         double ground = floor_at(x,p.height,true);
         p.vy -= 16*step;
@@ -82,6 +123,10 @@ void simulate(Room& room, Encounter& e) {
             e.enemies={{7.7,50,false},{10.5,50,false}};
         }
     }
+    if (moved) publish(room, true);
+}
+
+void advance_enemies(Room& room, Encounter& e) {
     if (e.phase==intermission && --e.delay<=0) {
         e.phase=guardian;
         e.enemies={{12,300,true}};
@@ -99,22 +144,32 @@ void simulate(Room& room, Encounter& e) {
             if (distance<closest) { closest=distance; target=&p; }
         }
         if (!target) { e.phase=lost; return; }
-        double reach=m.boss ? 1.75 : 1.05;
-        if (m.windup>0) {
-            if (--m.windup==0) {
-                for (auto& p:room) {
-                    if (!connected(p) || !p.combat || p.hp<=0) continue;
-                    double ahead=(xpos(room,p)-m.x)*m.facing;
-                    if (ahead>=-0.22 && ahead<=reach+0.15 && std::abs(p.height-floor_at(m.x,0,false))<1.35)
-                        p.hp=(std::max)(0,p.hp-(m.boss ? 12 : 4));
+        if (m.stagger_ticks > 0) continue;
+        const double reach = m.boss ? 1.75 : 1.05;
+        if (m.windup > 0) {
+            if (--m.windup != 0) continue;
+            if (m.shock) {
+                spawn_effect(e, EffectKind::shock, m.x, floor_at(m.x,0,false),
+                             m.boss ? 18 : 8, 24, shock_radius(m));
+                m.cooldown = m.boss ? 48 : 54;
+            } else {
+                for (auto& p : room) {
+                    if (!connected(p) || !p.combat || p.hp <= 0) continue;
+                    const double ahead = (xpos(room,p) - m.x) * m.facing;
+                    if (ahead >= -0.22 && ahead <= reach + 0.15 && std::abs(p.height-floor_at(m.x,0,false)) < 1.35)
+                        damage_player(p, m.boss ? 12 : 4, e);
                 }
-                m.cooldown=m.boss ? 36 : 42;
+                m.cooldown = m.boss ? 36 : 42;
             }
-        } else {
-            m.facing=xpos(room,*target)>=m.x ? 1 : -1;
-            if (m.cooldown>0) --m.cooldown;
-            if (closest>reach*0.84) m.x+=m.facing*(m.boss ? 1.55 : 1.85)*step;
-            else if (m.cooldown==0) { m.windup=m.boss ? 15 : 10; ++m.swings; }
+            continue;
+        }
+        m.facing = xpos(room,*target) >= m.x ? 1 : -1;
+        if (m.cooldown > 0) --m.cooldown;
+        const double attack_distance = m.next_shock && m.cooldown == 0 ? shock_radius(m)*0.7 : reach*0.84;
+        if (closest <= attack_distance) {
+            if (m.cooldown == 0) begin_enemy_attack(m, e);
+        } else if (m.root_ticks == 0) {
+            m.x += m.facing * (m.boss ? 1.55 : 1.85) * step;
         }
     }
     if (!alive && e.phase==wave) {
@@ -124,4 +179,17 @@ void simulate(Room& room, Encounter& e) {
         e.phase=intermission;
         e.delay=75;
     } else if (!alive) e.phase=won;
+}
+
+
+void simulate(Room& room, Encounter& e) {
+    // Expire old control before applying hits so a fresh hit gets its full duration.
+    for (auto& enemy : e.enemies) {
+        if (enemy.root_ticks > 0) --enemy.root_ticks;
+        if (enemy.stagger_ticks > 0) --enemy.stagger_ticks;
+    }
+    advance_players(room, e);
+    advance_effects(room, e);
+    advance_enemies(room, e);
+    ++e.tick;
 }

@@ -9,6 +9,9 @@ const RoomHost := preload("res://room_host.gd")
 
 const Ruins := preload("res://ruins.gd")
 const EnemyActor := preload("res://enemy_actor.gd")
+const SkillEffect := preload("res://skill_effect.gd")
+var active_effects := {}
+var no_target_until := 0
 var terrain := Ruins.new()
 var enemies: Array[EnemyActor] = []
 var phase := -1
@@ -154,6 +157,18 @@ func consume(data: PackedByteArray) -> void:
 func apply_snapshot(line: String) -> void:
 	var fields := line.split(" ", false)
 	match fields[0]:
+		"FX":
+			update_effects(fields)
+			return
+		"CAST":
+			var index := fields[1].to_int()-1
+			if index >= 0 and index < CAPACITY and avatars[index].role == fields[2]:
+				avatars[index].play_strike(fields[3].to_float(), 0.82)
+			if index == seat-1: no_target_until = 0
+			return
+		"NO_TARGET":
+			no_target_until = Time.get_ticks_msec() + 1200
+			return
 		"CHAT":
 			if fields.size() == 3:
 				%Chat.receive(fields[1].to_int(), fields[2].hex_decode().get_string_from_utf8())
@@ -198,6 +213,43 @@ func apply_snapshot(line: String) -> void:
 	mage.set_pressed_no_signal(mine.role == "M")
 
 
+func update_effects(fields: PackedStringArray) -> void:
+	var seen := {}
+	for i in range(1, fields.size()):
+		var data := fields[i].split(":")
+		var id := data[0].to_int()
+		var effect: SkillEffect = active_effects.get(id)
+		if effect == null:
+			effect = SkillEffect.new()
+			add_child(effect)
+			effect.setup(data[1], terrain.ground_height)
+			active_effects[id] = effect
+		effect.sync(data)
+		seen[id] = true
+	for id: int in active_effects.keys():
+		if not seen.has(id):
+			active_effects[id].hide()
+			active_effects[id].queue_free()
+			active_effects.erase(id)
+
+
+func cooldown_text(ticks: int) -> String:
+	return "就绪" if ticks == 0 else "%.1f 秒" % (ceilf(ticks/3.0)/10.0)
+
+
+func show_abilities(actor: Avatar, skill_cd: int, dodge_cd: int) -> void:
+	%AbilityBar.show()
+	var mage_role := actor.role == "M"
+	var skill_name := "星落法阵" if mage_role else "剑波"
+	var state := cooldown_text(skill_cd)
+	if mage_role and Time.get_ticks_msec() < no_target_until:
+		state = "8 米内无目标"
+	%SkillState.text = "K  %s · %s" % [skill_name, state]
+	%DodgeState.text = "Shift  闪避 · " + ("进行中" if actor.evading else cooldown_text(dodge_cd))
+	%GodState.text = "1  无敌 · " + ("开" if actor.invincible else "关")
+	%GodState.modulate = Color("#ffe995") if actor.invincible else Color.WHITE
+
+
 func update_world(fields: PackedStringArray) -> void:
 	var new_phase := fields[1].to_int()
 	if new_phase != phase:
@@ -212,6 +264,10 @@ func update_world(fields: PackedStringArray) -> void:
 		avatars[i].target_height = values[0].to_float()
 		avatars[i].set_health(values[1].to_int())
 		avatars[i].facing = values[2].to_float()
+		if values.size() >= 7:
+			avatars[i].set_protection(values[3].to_int() > 0, values[6] == "1")
+			if i == seat-1:
+				show_abilities(avatars[i], values[4].to_int(), values[5].to_int())
 		if avatars[i].model:
 			avatars[i].model.rotation.y = avatars[i].facing*0.78
 	var alive := 0
@@ -247,9 +303,20 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		%Chat.set_open(true)
 		return
-	if event.keycode == KEY_SPACE or event.keycode == KEY_J:
-		get_viewport().set_input_as_handled()
-		send_command("U" if event.keycode == KEY_SPACE else "J")
+	var command: String
+	match event.keycode:
+		KEY_K: command = "K"
+		KEY_SHIFT:
+			var direction := int(Input.is_key_pressed(KEY_D)) - int(Input.is_key_pressed(KEY_A))
+			command = "E"
+			if direction < 0: command = "<"
+			if direction > 0: command = ">"
+		KEY_1, KEY_KP_1: command = "I"
+		KEY_SPACE: command = "U"
+		KEY_J: command = "J"
+		_: return
+	get_viewport().set_input_as_handled()
+	send_command(command)
 
 
 func _process(delta: float) -> void:

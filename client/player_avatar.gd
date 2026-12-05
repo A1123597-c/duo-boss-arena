@@ -21,6 +21,10 @@ var facing := 1.0
 var moving_for := 0.0
 var model: Node3D
 var animator: AnimationPlayer
+var evading := false
+var invincible := false
+var dash_settle := 0.0
+var trail := MeshInstance3D.new()
 var health := Label3D.new()
 var marker := Label3D.new()
 
@@ -42,7 +46,41 @@ func setup(number: int) -> void:
 	health.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	add_child(health)
 	set_health(100)
+	build_dodge_trail()
 	hide()
+
+
+func build_dodge_trail() -> void:
+	var mesh := ImmediateMesh.new()
+	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in 3:
+		var y := 0.48 + 0.32*i
+		mesh.surface_add_vertex(Vector3(-0.18, y+0.07, 0.3))
+		mesh.surface_add_vertex(Vector3(-0.22, y-0.045, 0.3))
+		mesh.surface_add_vertex(Vector3(-1.5-0.34*i, y+0.12, 0.3))
+	mesh.surface_end()
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color("#a6efffc9")
+	trail.mesh = mesh
+	trail.material_override = mat
+	trail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(trail)
+	trail.hide()
+
+
+func set_protection(dashing: bool, immune: bool) -> void:
+	evading = dashing
+	trail.visible = dashing
+	if dashing:
+		dash_settle = 0.12
+		trail.rotation.y = PI if facing < 0 else 0.0
+	if invincible != immune:
+		invincible = immune
+		marker.text = "P%d · 无敌" % seat if immune else "P%d" % seat
+		marker.modulate = Color("#ffe18d") if immune else COLORS[seat-1]
 
 
 func set_health(hp: int) -> void:
@@ -97,7 +135,11 @@ func _process(delta: float) -> void:
 	if not visible or animator == null:
 		return
 	position.y = lerpf(position.y,target_height,1-exp(-26*delta))
-	position.x = move_toward(position.x, target_x, 2.5 * delta)
+	dash_settle = maxf(0.0, dash_settle - delta)
+	var speed := 16.0 if evading or dash_settle > 0 else 2.5
+	position.x = move_toward(position.x, target_x, speed * delta)
+	var lean := -0.32*facing if evading else 0.0
+	model.rotation.z = lerp_angle(model.rotation.z, lean, 1.0-exp(-22.0*delta))
 	moving_for = maxf(0.0, moving_for - delta)
 	if animator.is_playing() and animator.current_animation == &"combat/strike":
 		return
@@ -105,12 +147,17 @@ func _process(delta: float) -> void:
 	if animator.current_animation != clip:
 		animator.play(clip, 0.10)
 
-func attack(direction: float) -> void:
+func play_strike(direction: float, speed := 1.0) -> bool:
 	if not visible or not is_instance_valid(animator):
-		return
+		return false
 	animator.stop()
-	animator.play(&"combat/strike")
+	animator.play(&"combat/strike", 0.0, speed)
 	model.rotation.y = direction * 0.78
+	return true
+
+
+func attack(direction: float) -> void:
+	if not play_strike(direction): return
 	if role == "M":
 		var casting_model := model
 		await get_tree().create_timer(0.12).timeout

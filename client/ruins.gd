@@ -9,6 +9,7 @@ const RUBBLE := preload("res://素材/场景/rubble_large.glb")
 const TORCH := preload("res://素材/场景/torch_lit.glb")
 var seal := Node3D.new()
 var loaded := false
+var solid_surfaces: Array[Vector4] = []
 var panorama := Sprite3D.new()
 
 func surface_mat(color: Color, unlit := false) -> StandardMaterial3D:
@@ -60,6 +61,13 @@ func _ready() -> void:
 	add_child(seal)
 	seal.hide()
 
+func ground_height(x: float) -> float:
+	var height := 0.0
+	for span in solid_surfaces:
+		if x >= span.x and x <= span.y:
+			height = maxf(height, lerpf(span.z, span.w, (x-span.x)/(span.y-span.x)))
+	return height
+
 func configure(fields: PackedStringArray) -> void:
 	if loaded: return
 	loaded = true
@@ -71,6 +79,8 @@ func configure(fields: PackedStringArray) -> void:
 		var right := v[1].to_float()
 		var lo := v[2].to_float()
 		var hi := v[3].to_float()
+		if v[4] == "0":
+			solid_surfaces.append(Vector4(left, right, lo, hi))
 		var center := Vector3((left+right)/2,(lo+hi)/2,0)
 		if v[4]=="1": center.z = -0.84
 		var angle := atan2(hi-lo,right-left)
