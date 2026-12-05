@@ -8,6 +8,12 @@ const ROLE_NAMES := {"W": "卡提希娅", "M": "守岸人"}
 const COLORS := [Color("#86ddff"), Color("#ffd180"), Color("#bef095")]
 const SPAWNS := [-2.25, 2.25, 0.0]
 
+const SLASH := preload("res://slash.tres")
+const CAST := preload("res://cast.tres")
+
+const STAFF := preload("res://素材/装备/staff.glb")
+var wand: Node3D
+var target_height := 0.0
 var seat: int
 var role := ""
 var target_x := 0.0
@@ -15,6 +21,7 @@ var facing := 1.0
 var moving_for := 0.0
 var model: Node3D
 var animator: AnimationPlayer
+var health := Label3D.new()
 var marker := Label3D.new()
 
 
@@ -28,7 +35,19 @@ func setup(number: int) -> void:
 	marker.modulate = COLORS[seat - 1]
 	marker.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	add_child(marker)
+	health.position.y = 2.43
+	health.font_size = 32
+	health.pixel_size = 0.004
+	health.modulate = Color("#83e3ac")
+	health.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	add_child(health)
+	set_health(100)
 	hide()
+
+
+func set_health(hp: int) -> void:
+	var bars := ceili(hp / 10.0)
+	health.text = "▰".repeat(bars) + "▱".repeat(10-bars) + "  %d" % hp if hp > 0 else "已倒下"
 
 
 func update_from_server(new_role: String, units: int) -> void:
@@ -55,8 +74,20 @@ func set_skin(new_role: String) -> void:
 	model = skin.instantiate() as Node3D
 	model.scale = Vector3.ONE * 0.86
 	add_child(model)
+	if role == "M":
+		var rig := model.find_child("Skeleton3D",true,false) as Skeleton3D
+		var grip := BoneAttachment3D.new()
+		rig.add_child(grip)
+		grip.bone_name = "RightHand"
+		var staff := STAFF.instantiate() as Node3D
+		grip.add_child(staff)
+		staff.scale = Vector3.ONE * 0.8
+		wand = staff
 	marker.position.y = 2.76
 	animator = model.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	var combat := AnimationLibrary.new()
+	combat.add_animation(&"strike", SLASH if role == "W" else CAST)
+	animator.add_animation_library(&"combat", combat)
 	for clip: StringName in [&"Idle", &"Running_A"]:
 		animator.get_animation(clip).loop_mode = Animation.LOOP_LINEAR
 	animator.play(&"Idle")
@@ -65,8 +96,53 @@ func set_skin(new_role: String) -> void:
 func _process(delta: float) -> void:
 	if not visible or animator == null:
 		return
-	position.x = move_toward(position.x, target_x, 5.5 * delta)
+	position.y = lerpf(position.y,target_height,1-exp(-26*delta))
+	position.x = move_toward(position.x, target_x, 2.5 * delta)
 	moving_for = maxf(0.0, moving_for - delta)
+	if animator.is_playing() and animator.current_animation == &"combat/strike":
+		return
 	var clip := &"Running_A" if moving_for > 0.0 else &"Idle"
 	if animator.current_animation != clip:
 		animator.play(clip, 0.10)
+
+func attack(direction: float) -> void:
+	if not visible or not is_instance_valid(animator):
+		return
+	animator.stop()
+	animator.play(&"combat/strike")
+	model.rotation.y = direction * 0.78
+	if role == "M":
+		var casting_model := model
+		await get_tree().create_timer(0.12).timeout
+		if not visible or model != casting_model or not is_instance_valid(wand): return
+	var fx := MeshInstance3D.new()
+	get_parent().add_child(fx)
+	fx.position = position + Vector3(direction * 0.45, 1.25, 0.32)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	fx.material_override = mat
+	var tween := fx.create_tween()
+	if role == "W":
+		var arc := ImmediateMesh.new()
+		arc.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+		for i in 25:
+			var t := i / 24.0
+			var angle := lerpf(-1.15, 1.45, t)
+			var ray := Vector3(direction * cos(angle), sin(angle), 0)
+			arc.surface_add_vertex(ray * 1.25)
+			arc.surface_add_vertex(ray * (1.25 - 0.22 * sin(PI*t)))
+		arc.surface_end()
+		fx.mesh = arc
+		mat.albedo_color = Color("#fff2ad")
+		fx.rotation.z = direction * 0.45
+		tween.tween_property(fx,"rotation:z",-direction*0.6,0.22)
+	else:
+		fx.global_position = wand.to_global(Vector3(0,0.95,0))
+		fx.mesh = SphereMesh.new()
+		fx.scale = Vector3(0.85,0.27,0.27)
+		mat.albedo_color = Color("#74eaff")
+		tween.tween_property(fx,"position",position + Vector3(direction*5.0,1.25,0.32),0.28)
+	tween.parallel().tween_property(mat,"albedo_color:a",0.0,0.15).set_delay(0.12)
+	tween.tween_callback(fx.queue_free)

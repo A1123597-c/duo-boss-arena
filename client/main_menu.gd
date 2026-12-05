@@ -122,8 +122,8 @@ func show_page(page: Page) -> void:
 	heading.add_theme_font_size_override("font_size", 42 if page == Page.HOME else 31)
 	match page:
 		Page.HOME:
-			heading.text = "双人联机\nBoss 挑战"
-			hint.text = "独自探索庭院，或与伙伴并肩入场。"
+			heading.text = "遗迹庭院"
+			hint.text = "挑战骷髅守卫    /    1–3 人"
 			button(actions,"开始游戏","Start",show_page.bind(Page.MODE),true).grab_focus()
 			button(actions,"退出游戏","Quit",get_tree().quit)
 		Page.MODE:
@@ -148,7 +148,11 @@ func show_page(page: Page) -> void:
 			class_m = button(actions,"法师　·　守岸人","Mage",select_role.bind("M"))
 			button(actions,"进入游戏","Enter",enter_game,true)
 			select_role(role)
-	preview(role)
+	stage.visible = page == Page.CLASS
+	$Canvas/Overlay/Nameplate.visible = stage.visible
+	$Plinth.visible = stage.visible
+	$Brass.visible = stage.visible
+	$DistantArch.scale = Vector3.ONE * (1.45 if stage.visible else 2.8)
 
 
 func select_solo() -> void:

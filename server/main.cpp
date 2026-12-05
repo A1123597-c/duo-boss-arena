@@ -1,8 +1,13 @@
 #include <winsock2.h>
+#include <windows.h>
+#include <vector>
+#include <sstream>
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstdio>
+#include <chrono>
+#include <cmath>
 #include <string>
 #include <string_view>
 
@@ -13,11 +18,19 @@ struct Player {
     int x = 0;
     char role = 'W';
     bool wants_roster = false;
+    bool combat = false;
+    bool reading_chat = false, chat_too_long = false;
+    std::string chat_hex;
+    int hp = 100;
+    bool local = false, grounded = true;
+    double height = 0, vy = 0;
+    int facing = 1;
+    std::chrono::steady_clock::time_point next_attack{};
 };
 using Room = std::array<Player, 3>;
 
 bool connected(const Player& player) {
-    return player.socket != INVALID_SOCKET;
+    return player.local || player.socket != INVALID_SOCKET;
 }
 
 void leave(Player& player) {
@@ -26,6 +39,9 @@ void leave(Player& player) {
 }
 
 bool send_all(SOCKET socket, std::string_view message) {
+    if (socket == INVALID_SOCKET) {
+        return std::fwrite(message.data(),1,message.size(),stdout)==message.size() && std::fflush(stdout)==0;
+    }
     while (!message.empty()) {
         int sent = send(socket, message.data(), static_cast<int>(message.size()), 0);
         if (sent <= 0) return false;
@@ -86,12 +102,24 @@ void admit(SOCKET incoming, Room& players) {
         return;
     }
     *free_slot = {incoming, 0, index == 1 ? 'M' : 'W', false};
+    free_slot->facing = index==1 ? -1 : 1;
     std::printf("Player %c joined\n", seat);
     publish(players);
 }
 
-void handle_command(Room& players, Player& sender, char command) {
-    if (command == 'V') {
+#include "encounter.h"
+
+void handle_command(Room& players, Player& sender, char command, Encounter& encounter) {
+    if (command == 'C') {
+        sender.combat = true;
+        send_level(sender);
+        send_all(sender.socket,world_state(players,encounter));
+    } else if (command == 'U' && sender.combat && sender.hp>0 && sender.grounded) {
+        sender.vy=8.2;
+        sender.grounded=false;
+    } else if (command == 'J' && sender.combat) {
+        strike(players,sender,encounter);
+    } else if (command == 'V') {
         // Opt in to the three-seat protocol after the existing seat handshake.
         sender.wants_roster = true;
         publish(players);
@@ -100,12 +128,62 @@ void handle_command(Room& players, Player& sender, char command) {
         sender.wants_roster = true;
         publish(players);
     } else if (command == 'L' || command == 'R') {
+        if (sender.hp<=0) return;
+        sender.facing = command == 'R' ? 1 : -1;
         sender.x = std::clamp(sender.x + (command == 'R' ? 1 : -1), -100, 100);
         publish(players, true);
     }
 }
 
+// T + hex-encoded UTF-8 + newline keeps arbitrary text out of the command stream.
+bool valid_chat(std::string_view hex) {
+    if (hex.empty() || hex.size()%2 != 0) return false;
+    auto digit = [](char c) {
+        if (c >= '0' && c <= '9') return c-'0';
+        if (c >= 'a' && c <= 'f') return c-'a'+10;
+        return -1;
+    };
+    std::string utf8;
+    int characters = 0;
+    bool has_text = false;
+    for (size_t i=0; i<hex.size(); i+=2) {
+        int hi=digit(hex[i]), lo=digit(hex[i+1]);
+        if (hi<0 || lo<0) return false;
+        unsigned char byte=static_cast<unsigned char>(hi*16+lo);
+        if (byte<32 || byte==127) return false;
+        if ((byte & 0xc0)!=0x80) ++characters;
+        if (byte!=' ') has_text=true;
+        utf8.push_back(static_cast<char>(byte));
+    }
+    return has_text && characters<=120 && MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,
+        utf8.data(),static_cast<int>(utf8.size()),nullptr,0)>0;
+}
+
+void receive_byte(Room& players, Player& p, char byte, Encounter& encounter) {
+    if (!p.reading_chat) {
+        if (byte=='T' && p.combat) p.reading_chat=true;
+        else handle_command(players,p,byte,encounter);
+        return;
+    }
+    if (byte=='\n') {
+        if (!p.chat_too_long && valid_chat(p.chat_hex)) {
+            broadcast(players,"CHAT "+std::to_string(&p-players.data()+1)+" "+p.chat_hex+"\n");
+        }
+        p.reading_chat=false;
+        p.chat_too_long=false;
+        p.chat_hex.clear();
+    } else if (p.chat_hex.size()<960) {
+        p.chat_hex.push_back(byte);
+    } else {
+        p.chat_too_long=true;
+    }
+}
+
 bool run_room(SOCKET listener, Room& players, bool awaiting_host) {
+    Encounter encounter;
+    bool had_player=false;
+    using Clock=std::chrono::steady_clock;
+    auto next=Clock::now();
     for (;;) {
         fd_set readable;
         FD_ZERO(&readable);
@@ -114,10 +192,20 @@ bool run_room(SOCKET listener, Room& players, bool awaiting_host) {
             if (connected(player)) FD_SET(player.socket, &readable);
         }
         // A room launched by the menu expires if its client never connects.
+        const bool tick = std::any_of(players.begin(),players.end(),[](const Player& p){return connected(p) && p.combat;});
+        auto now=Clock::now();
+        if (!tick) next=now;
+        if (tick && now>=next) {
+            simulate(players,encounter);
+            broadcast(players,world_state(players,encounter));
+            next=now+std::chrono::microseconds(33333);
+        }
+        timeval tick_wait{0,static_cast<long>(std::clamp<long long>(
+            std::chrono::duration_cast<std::chrono::microseconds>(next-Clock::now()).count(),0,33333))};
         timeval startup_limit{15, 0};
-        const int count_ready = select(0, &readable, nullptr, nullptr, awaiting_host ? &startup_limit : nullptr);
+        const int count_ready = select(0, &readable, nullptr, nullptr, tick ? &tick_wait : (awaiting_host ? &startup_limit : nullptr));
         if (count_ready == SOCKET_ERROR) return false;
-        if (count_ready == 0) return true;
+        if (count_ready == 0) { if (awaiting_host) return true; continue; }
 
         // Free disconnected seats before accepting a waiting replacement.
         for (Player& player : players) {
@@ -130,7 +218,7 @@ bool run_room(SOCKET listener, Room& players, bool awaiting_host) {
                 continue;
             }
             for (int i = 0; i < count && connected(player); ++i) {
-                handle_command(players, player, commands[i]);
+                receive_byte(players, player, commands[i],encounter);
             }
         }
         if (FD_ISSET(listener, &readable)) {
@@ -138,12 +226,40 @@ bool run_room(SOCKET listener, Room& players, bool awaiting_host) {
             if (incoming == INVALID_SOCKET) return false;
             admit(incoming, players);
             awaiting_host = false;
+            had_player=true;
         }
-        if (std::none_of(players.begin(), players.end(), connected)) return true;
+        if (had_player && std::none_of(players.begin(), players.end(), connected)) return true;
     }
 }
 
+// A private game uses the same simulation with anonymous pipes and no TCP listener.
+int solo() {
+    Room players{};
+    auto& p=players.front();
+    p.local=true;
+    Encounter encounter;
+    HANDLE input=GetStdHandle(STD_INPUT_HANDLE);
+    send_all(INVALID_SOCKET,"1");
+    for (;;) {
+        DWORD available=0;
+        if (!PeekNamedPipe(input,nullptr,0,nullptr,&available,nullptr)) break;
+        if (available) {
+            char buf[64];
+            DWORD read=0;
+            if (!ReadFile(input,buf,(std::min)(available,DWORD(sizeof(buf))),&read,nullptr) || !read) break;
+            for (DWORD i=0;i<read;++i) receive_byte(players,p,buf[i],encounter);
+        }
+        if (p.combat) {
+            simulate(players,encounter);
+            if (!send_all(INVALID_SOCKET,world_state(players,encounter))) break;
+        }
+        Sleep(33);
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc==2 && std::string_view(argv[1])=="--solo") return solo();
     unsigned short port = 19740;
     bool lan = false;
     bool hosted = false;

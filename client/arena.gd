@@ -3,17 +3,18 @@ extends Node3D
 const Avatar := preload("res://player_avatar.gd")
 const FLOOR := preload("res://素材/场景/floor_tile_large.glb")
 const FOUNDATION := preload("res://素材/场景/floor_foundation_front.glb")
-const ARCH := preload("res://素材/场景/wall_archedwindow_open.glb")
-const PILLAR := preload("res://素材/场景/pillar_decorated.glb")
-const BLUE_BANNER := preload("res://素材/场景/banner_patternB_blue.glb")
-const RED_BANNER := preload("res://素材/场景/banner_patternB_red.glb")
 const CLASS_NAMES := {"W": "战士 · 卡提希娅", "M": "法师 · 守岸人"}
 const CAPACITY := 3
 const RoomHost := preload("res://room_host.gd")
 
+const Ruins := preload("res://ruins.gd")
+const EnemyActor := preload("res://enemy_actor.gd")
+var terrain := Ruins.new()
+var enemies: Array[EnemyActor] = []
+var phase := -1
 var offline := false
-var local_x := 0
-var local_role := "W"
+var solo_child := {}
+var reward_lines: Array[String] = []
 var host_process: RefCounted
 var waiting_for_host := false
 var admitted := false
@@ -38,6 +39,10 @@ func place(asset: PackedScene, at: Vector3) -> void:
 
 
 func _ready() -> void:
+	%Chat.submitted.connect(send_command)
+	%ChatToggle.disabled = true
+	add_child(terrain)
+	%BossHealth.hide()
 	camera.look_at(Vector3(0, 1.45, 0))
 	%Leave.pressed.connect(leave_game)
 	for tile in range(-6, 7):
@@ -45,12 +50,6 @@ func _ready() -> void:
 			place(FLOOR, Vector3(tile * 4.0, 0, -row * 4.0))
 	for stone in range(-13, 14):
 		place(FOUNDATION, Vector3(stone * 2.0, -2.14, 1.0))
-	for bay in range(-3, 4):
-		var x := bay * 8.0
-		place(ARCH, Vector3(x, -0.18, -7))
-		place(PILLAR, Vector3(x - 2.65, -0.18, -6.6))
-		var banner := BLUE_BANNER if bay % 2 == 0 else RED_BANNER
-		place(banner, Vector3(x - 2.65, -0.15, -5.95))
 	for number in range(1, CAPACITY + 1):
 		var actor := Avatar.new()
 		add_child(actor)
@@ -60,10 +59,12 @@ func _ready() -> void:
 	mage.pressed.connect(send_command.bind("M"))
 	offline = Session.mode == Session.Mode.SOLO
 	if offline:
-		seat = 1
-		local_role = Session.role if CLASS_NAMES.has(Session.role) else "W"
-		update_solo()
-		camera.position.x = avatars[0].position.x
+		host_process = RoomHost.new()
+		var path: String = host_process.executable()
+		if FileAccess.file_exists(path):
+			solo_child = OS.execute_with_pipe(path, ["--solo"], false)
+		if solo_child.is_empty():
+			stop_connection("无法启动本地模拟器，请先编译 C++ 房间服。")
 		return
 	if Session.mode == Session.Mode.HOST:
 		host_process = RoomHost.new()
@@ -82,16 +83,16 @@ func connect_to_room() -> void:
 		stop_connection("连接失败，请检查主机地址和端口。")
 
 
-func update_solo() -> void:
-	apply_snapshot("ROOM %s:%d - -" % [local_role, local_x])
-
-
 func leave_game() -> void:
 	get_tree().change_scene_to_file("res://main_menu.tscn")
 
 
 func _exit_tree() -> void:
 	peer.disconnect_from_host()
+	if not solo_child.is_empty():
+		solo_child.stdio.close()
+		if OS.is_process_running(solo_child.pid): OS.kill(solo_child.pid)
+		solo_child.clear()
 	if host_process:
 		host_process.release(admitted)
 
@@ -100,17 +101,16 @@ func stop_connection(message: String) -> void:
 	status_label.text = message
 	warrior.disabled = true
 	mage.disabled = true
+	%Chat.set_open(false)
+	%ChatToggle.disabled = true
 	peer.disconnect_from_host()
 	set_process(false)
 
 
 func send_command(command: String) -> void:
 	if offline:
-		if CLASS_NAMES.has(command):
-			local_role = command
-		elif command == "L" or command == "R":
-			local_x = clampi(local_x + (1 if command == "R" else -1), -100, 100)
-		update_solo()
+		if not solo_child.is_empty():
+			solo_child.stdio.store_buffer(command.to_ascii_buffer())
 		return
 	if seat > 0 and peer.put_data(command.to_ascii_buffer()) != OK:
 		stop_connection("连接已断开，请重新进入房间")
@@ -127,6 +127,10 @@ func read_messages() -> void:
 	var data: PackedByteArray = result[1]
 	if data.is_empty():
 		return
+	consume(data)
+
+
+func consume(data: PackedByteArray) -> void:
 	incoming += data.get_string_from_ascii()
 	if seat == 0:
 		seat = incoming.left(1).to_int()
@@ -136,16 +140,38 @@ func read_messages() -> void:
 			return
 		status_label.text = "P%d · 已加入房间" % seat
 		admitted = true
+		%ChatToggle.disabled = false
+		if not offline: peer.set_no_delay(true)
+		send_command("C")
 		send_command(Session.role if CLASS_NAMES.has(Session.role) else "V")
 	var end := incoming.find("\n")
 	while end >= 0:
-		apply_snapshot(incoming.left(end))
+		apply_snapshot(incoming.left(end).strip_edges())
 		incoming = incoming.substr(end + 1)
 		end = incoming.find("\n")
 
 
 func apply_snapshot(line: String) -> void:
 	var fields := line.split(" ", false)
+	match fields[0]:
+		"CHAT":
+			if fields.size() == 3:
+				%Chat.receive(fields[1].to_int(), fields[2].hex_decode().get_string_from_utf8())
+			return
+		"LEVEL":
+			terrain.configure(fields)
+			return
+		"WORLD":
+			update_world(fields)
+			return
+		"ATK":
+			var n := fields[1].to_int()-1
+			if n >= 0 and n < CAPACITY: avatars[n].attack(fields[2].to_float())
+			return
+		"REWARD":
+			reward_lines.append("P%s 攻击力提高 %s 点" % [fields[1],fields[2]])
+			%Reward.text = "   ·   ".join(reward_lines)
+			return
 	if fields.size() != CAPACITY + 1 or fields[0] != "ROOM":
 		return
 	var count := 0
@@ -172,6 +198,60 @@ func apply_snapshot(line: String) -> void:
 	mage.set_pressed_no_signal(mine.role == "M")
 
 
+func update_world(fields: PackedStringArray) -> void:
+	var new_phase := fields[1].to_int()
+	if new_phase != phase:
+		for enemy in enemies:
+			enemy.hide()
+			enemy.queue_free()
+		enemies.clear()
+		phase = new_phase
+	terrain.seal.visible = phase == 0 and terrain.loaded
+	for i in CAPACITY:
+		var values := fields[i+3].split(":")
+		avatars[i].target_height = values[0].to_float()
+		avatars[i].set_health(values[1].to_int())
+		avatars[i].facing = values[2].to_float()
+		if avatars[i].model:
+			avatars[i].model.rotation.y = avatars[i].facing*0.78
+	var alive := 0
+	for i in range(fields.size()-6):
+		if i == enemies.size():
+			var enemy := EnemyActor.new()
+			add_child(enemy)
+			enemies.append(enemy)
+		enemies[i].sync(fields[i+6].split(":"))
+		if enemies[i].hp > 0: alive += 1
+	%BossHealth.visible = phase == 3
+	match phase:
+		0: %BossName.text = "沿庭院向右，踏入金色召唤阵 →"
+		1: %BossName.text = "第一波   ·   剩余斥候 %d / 2" % alive
+		2: %BossName.text = "第一波已清除   ·   守卫即将抵达"
+		3:
+			%BossName.text = "骷髅守卫    %d / 300" % enemies[0].hp
+			%BossHealth.value = enemies[0].hp
+		4: %BossName.text = "挑战成功   ·   骷髅守卫已击败"
+		5: %BossName.text = "队伍已倒下   ·   返回菜单重新挑战"
+	if reward_lines.is_empty() and fields[2].to_int()>0:
+		%Reward.text = "队伍增益   ·   攻击力 +%s" % fields[2]
+
+
+func _input(event: InputEvent) -> void:
+	if not event is InputEventKey or not event.pressed or event.echo or seat == 0 or not is_processing(): return
+	if %Chat.visible:
+		if event.keycode == KEY_ESCAPE:
+			get_viewport().set_input_as_handled()
+			%Chat.set_open(false)
+		return
+	if event.keycode == KEY_V:
+		get_viewport().set_input_as_handled()
+		%Chat.set_open(true)
+		return
+	if event.keycode == KEY_SPACE or event.keycode == KEY_J:
+		get_viewport().set_input_as_handled()
+		send_command("U" if event.keycode == KEY_SPACE else "J")
+
+
 func _process(delta: float) -> void:
 	if waiting_for_host:
 		var state: int = host_process.ready_state()
@@ -182,7 +262,14 @@ func _process(delta: float) -> void:
 			stop_connection(host_process.message)
 			return
 		connect_to_room()
-	if not offline:
+	if offline:
+		if solo_child.is_empty() or not OS.is_process_running(solo_child.pid):
+			stop_connection("本地模拟器已退出。")
+			return
+		var pipe: FileAccess = solo_child.stdio
+		var available := pipe.get_length()
+		if available > 0: consume(pipe.get_buffer(available))
+	else:
 		peer.poll()
 		if not admitted and Time.get_ticks_msec() >= connect_deadline:
 			stop_connection("连接超时，请检查主机地址、端口和房间状态。")
@@ -200,8 +287,9 @@ func _process(delta: float) -> void:
 	if not mine.visible:
 		return
 	camera.position.x = lerpf(camera.position.x, mine.position.x, 1.0 - exp(-6.0 * delta))
+	camera.position.y = lerpf(camera.position.y,3.9 + mine.position.y*0.42,1-exp(-5*delta))
 	move_delay = maxf(0.0, move_delay - delta)
-	if move_delay <= 0.0:
+	if move_delay <= 0.0 and not %Chat.visible:
 		var direction := int(Input.is_key_pressed(KEY_D)) - int(Input.is_key_pressed(KEY_A))
 		if direction != 0:
 			send_command("R" if direction > 0 else "L")

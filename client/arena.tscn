@@ -1,7 +1,9 @@
-[gd_scene load_steps=10 format=3]
+[gd_scene load_steps=11 format=3]
 
 [ext_resource type="Script" path="res://arena.gd" id="1"]
 [ext_resource type="Texture2D" path="res://素材/背景/kloppenheim_06_puresky_1k.hdr" id="2"]
+
+[ext_resource type="Script" path="res://room_chat.gd" id="chat"]
 
 [sub_resource type="PanoramaSkyMaterial" id="Panorama"]
 panorama = ExtResource("2")
@@ -15,7 +17,7 @@ sky = SubResource("Sky")
 sky_rotation = Vector3(-0.40, 1.15, 0)
 background_energy_multiplier = 0.50
 tonemap_mode = 2
-tonemap_exposure = 0.96
+tonemap_exposure = 0.84
 ambient_light_source = 2
 ambient_light_color = Color(0.78, 0.84, 0.94, 1)
 ambient_light_energy = 0.56
@@ -49,7 +51,7 @@ environment = SubResource("Evening")
 [node name="Sun" type="DirectionalLight3D" parent="."]
 rotation = Vector3(-0.86, 0.50, 0)
 light_color = Color(1, 0.90, 0.76, 1)
-light_energy = 0.80
+light_energy = 0.62
 shadow_enabled = true
 
 [node name="Camera" type="Camera3D" parent="."]
@@ -110,4 +112,76 @@ offset_bottom = -7.0
 theme = SubResource("HudTheme")
 theme_override_colors/font_outline_color = Color(0.09, 0.12, 0.18, 0.95)
 theme_override_constants/outline_size = 4
-text = "A / D  移动"
+text = "A / D  移动       空格  跳跃       J  普通攻击"
+
+[node name="BossName" type="Label" parent="HUD"]
+unique_name_in_owner = true
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -210.0
+offset_right = 210.0
+offset_top = 52.0
+horizontal_alignment = 1
+theme = SubResource("HudTheme")
+theme_override_constants/outline_size = 5
+theme_override_colors/font_outline_color = Color(0.05,0.09,0.13,0.9)
+text = "沿庭院向右，踏入金色召唤阵 →"
+
+[node name="BossHealth" type="ProgressBar" parent="HUD"]
+unique_name_in_owner = true
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -130.0
+offset_right = 130.0
+offset_top = 80.0
+offset_bottom = 91.0
+max_value = 300.0
+value = 300.0
+show_percentage = false
+
+[node name="Reward" type="Label" parent="HUD"]
+unique_name_in_owner = true
+anchor_right = 1.0
+offset_top = 100.0
+horizontal_alignment = 1
+theme = SubResource("HudTheme")
+theme_override_colors/font_color = Color(1,0.87,0.58,1)
+theme_override_constants/outline_size = 5
+
+[node name="ChatToggle" type="Button" parent="HUD"]
+unique_name_in_owner = true
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = 14.0
+offset_top = -69.0
+offset_bottom = -36.0
+focus_mode = 0
+theme = SubResource("HudTheme")
+text = "房间聊天  V"
+
+[node name="Chat" type="PanelContainer" parent="HUD"]
+unique_name_in_owner = true
+visible = false
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = 14.0
+offset_right = 365.0
+offset_top = -239.0
+offset_bottom = -74.0
+theme = SubResource("HudTheme")
+theme_override_styles/panel = SubResource("Strip")
+script = ExtResource("chat")
+
+[node name="Stack" type="VBoxContainer" parent="HUD/Chat"]
+
+[node name="ChatLog" type="RichTextLabel" parent="HUD/Chat/Stack"]
+unique_name_in_owner = true
+size_flags_vertical = 3
+scroll_following = true
+selection_enabled = true
+
+[node name="ChatInput" type="LineEdit" parent="HUD/Chat/Stack"]
+unique_name_in_owner = true
+keep_editing_on_text_submit = true
+max_length = 120
+placeholder_text = "给队友发消息，按 Enter 发送"
