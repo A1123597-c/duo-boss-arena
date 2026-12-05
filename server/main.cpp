@@ -1,5 +1,18 @@
+#ifdef _WIN32
 #include <winsock2.h>
 #include <windows.h>
+#else
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/select.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <csignal>
+#include <cerrno>
+using SOCKET = int;
+constexpr int INVALID_SOCKET = -1, SOCKET_ERROR = -1;
+inline void closesocket(SOCKET fd) { if (fd >= 0) close(fd); }
+#endif
 #include <vector>
 #include <sstream>
 #include <random>
@@ -12,7 +25,9 @@
 #include <string>
 #include <string_view>
 
+#ifdef _WIN32
 #pragma comment(lib, "Ws2_32.lib")
+#endif
 
 struct Player {
     SOCKET socket = INVALID_SOCKET;
@@ -31,11 +46,13 @@ struct Player {
     int dodge_until = 0;
     bool invincible = false;
     std::chrono::steady_clock::time_point next_attack{};
+    bool leaving = false;
+    std::chrono::steady_clock::time_point heartbeat_deadline{};
 };
 using Room = std::array<Player, 3>;
 
 bool connected(const Player& player) {
-    return player.local || player.socket != INVALID_SOCKET;
+    return !player.leaving && (player.local || player.socket != INVALID_SOCKET);
 }
 
 void leave(Player& player) {
@@ -55,6 +72,10 @@ bool send_all(SOCKET socket, std::string_view message) {
     return true;
 }
 
+void send_to(Player& player, std::string_view message) {
+    if (!player.leaving && !send_all(player.socket, message)) player.leaving = true;
+}
+
 // For each seat, publish either "-" or an authoritative class and position.
 std::string roster(const Room& players) {
     std::string line = "ROOM";
@@ -72,28 +93,39 @@ std::string roster(const Room& players) {
 }
 
 void publish(Room& players, bool moved = false) {
-    bool lost_player;
-    do {
-        lost_player = false;
-        const auto room = roster(players);
-        const auto legacy = "STATE " + std::to_string(players[0].x) + " " +
-                            std::to_string(players[1].x) + "\n";
+    const auto room = roster(players);
+    const auto legacy = "STATE " + std::to_string(players[0].x) + " " +
+                        std::to_string(players[1].x) + "\n";
+    for (Player& player : players) {
+        if (connected(player) && (player.wants_roster || moved))
+            send_to(player, player.wants_roster ? room : legacy);
+    }
+}
+
+// Finish departures between dispatches. A roster write can uncover another dead peer.
+void remove_departed(Room& players) {
+    for (;;) {
+        bool changed = false;
         for (Player& player : players) {
-            if (!connected(player) || (!player.wants_roster && !moved)) continue;
-            if (!send_all(player.socket, player.wants_roster ? room : legacy)) {
-                leave(player);
-                lost_player = true;
-            }
+            if (!player.leaving) continue;
+            leave(player);
+            changed = true;
         }
-        // Inform remaining roster subscribers if a send exposed a disconnect.
-        moved = false;
-    } while (lost_player);
+        if (!changed) return;
+        publish(players);
+    }
 }
 
 void admit(SOCKET incoming, Room& players) {
+#ifdef _WIN32
     const DWORD send_timeout_ms = 1000;
     setsockopt(incoming, SOL_SOCKET, SO_SNDTIMEO,
                reinterpret_cast<const char*>(&send_timeout_ms), sizeof(send_timeout_ms));
+#else
+    if (incoming >= FD_SETSIZE) { close(incoming); return; }
+    const timeval timeout{1, 0};
+    setsockopt(incoming, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+#endif
     auto free_slot = std::find_if_not(players.begin(), players.end(), connected);
     if (free_slot == players.end()) {
         send_all(incoming, "0");
@@ -115,14 +147,19 @@ void admit(SOCKET incoming, Room& players) {
 #include "encounter.h"
 
 void handle_command(Room& players, Player& sender, char command, Encounter& encounter) {
-    if (command == 'C') {
+    if (command == 'Q' && !sender.local) {
+        sender.leaving = true;
+    } else if (command == 'H' && sender.combat && !sender.local) {
+        // Only clients that opt in must keep sending heartbeats, even when idle.
+        sender.heartbeat_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    } else if (command == 'C') {
         if (!sender.combat) {
             const auto seat = &sender - players.data();
             for (auto& effect : encounter.effects) effect.hit_players[seat] = false;
         }
         sender.combat = true;
         send_level(sender);
-        send_all(sender.socket,world_state(players,encounter));
+        send_to(sender,world_state(players,encounter));
     } else if (command == 'K' && sender.combat) {
         cast_skill(players, sender, encounter);
     } else if ((command == 'E' || command == '<' || command == '>') && sender.combat) {
@@ -173,8 +210,26 @@ bool valid_chat(std::string_view hex) {
         if (byte!=' ') has_text=true;
         utf8.push_back(static_cast<char>(byte));
     }
-    return has_text && characters<=120 && MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,
+    if (!has_text || characters > 120) return false;
+#ifdef _WIN32
+    return MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,
         utf8.data(),static_cast<int>(utf8.size()),nullptr,0)>0;
+#else
+    const auto* data = reinterpret_cast<const unsigned char*>(utf8.data());
+    for (size_t i = 0; i < utf8.size();) {
+        const unsigned lead = data[i++];
+        if (lead < 128) continue;
+        if (lead < 0xc2 || lead > 0xf4) return false;
+        const unsigned count = lead < 0xe0 ? 1 : (lead < 0xf0 ? 2 : 3);
+        if (i + count > utf8.size()) return false;
+        const unsigned second = data[i];
+        if ((lead == 0xe0 && second < 0xa0) || (lead == 0xed && second >= 0xa0) ||
+            (lead == 0xf0 && second < 0x90) || (lead == 0xf4 && second >= 0x90)) return false;
+        for (unsigned j = 0; j < count; ++j)
+            if ((data[i++] & 0xc0) != 0x80) return false;
+    }
+    return true;
+#endif
 }
 
 void receive_byte(Room& players, Player& p, char byte, Encounter& encounter) {
@@ -203,12 +258,6 @@ bool run_room(SOCKET listener, Room& players, bool awaiting_host) {
     using Clock=std::chrono::steady_clock;
     auto next=Clock::now();
     for (;;) {
-        fd_set readable;
-        FD_ZERO(&readable);
-        FD_SET(listener, &readable);
-        for (const Player& player : players) {
-            if (connected(player)) FD_SET(player.socket, &readable);
-        }
         // A room launched by the menu expires if its client never connects.
         const bool tick = std::any_of(players.begin(),players.end(),[](const Player& p){return connected(p) && p.combat;});
         auto now=Clock::now();
@@ -218,12 +267,25 @@ bool run_room(SOCKET listener, Room& players, bool awaiting_host) {
             broadcast(players,world_state(players,encounter));
             next=now+std::chrono::microseconds(33333);
         }
+        remove_departed(players);
+        if (had_player && std::none_of(players.begin(), players.end(), connected)) return true;
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(listener, &readable);
+        for (const Player& player : players) {
+            if (connected(player)) FD_SET(player.socket, &readable);
+        }
         timeval tick_wait{0,static_cast<long>(std::clamp<long long>(
             std::chrono::duration_cast<std::chrono::microseconds>(next-Clock::now()).count(),0,33333))};
         timeval startup_limit{15, 0};
-        const int count_ready = select(0, &readable, nullptr, nullptr, tick ? &tick_wait : (awaiting_host ? &startup_limit : nullptr));
+        int nfds = 0;
+#ifndef _WIN32
+        nfds = listener + 1;
+        for (const auto& p : players) nfds = std::max(nfds, p.socket + 1);
+#endif
+        const int count_ready = select(nfds, &readable, nullptr, nullptr, tick ? &tick_wait : (awaiting_host ? &startup_limit : nullptr));
         if (count_ready == SOCKET_ERROR) return false;
-        if (count_ready == 0) { if (awaiting_host) return true; continue; }
+        if (count_ready == 0 && awaiting_host) return true;
 
         // Free disconnected seats before accepting a waiting replacement.
         for (Player& player : players) {
@@ -231,14 +293,19 @@ bool run_room(SOCKET listener, Room& players, bool awaiting_host) {
             char commands[64];
             int count = recv(player.socket, commands, sizeof(commands), 0);
             if (count <= 0) {
-                leave(player);
-                publish(players);
+                player.leaving = true;
                 continue;
             }
             for (int i = 0; i < count && connected(player); ++i) {
                 receive_byte(players, player, commands[i],encounter);
             }
         }
+        now = Clock::now();
+        for (Player& player : players) {
+            if (player.heartbeat_deadline != Clock::time_point{} && now >= player.heartbeat_deadline)
+                player.leaving = true;
+        }
+        remove_departed(players);
         if (FD_ISSET(listener, &readable)) {
             SOCKET incoming = accept(listener, nullptr, nullptr);
             if (incoming == INVALID_SOCKET) return false;
@@ -256,9 +323,12 @@ int solo() {
     auto& p=players.front();
     p.local=true;
     Encounter encounter;
+#ifdef _WIN32
     HANDLE input=GetStdHandle(STD_INPUT_HANDLE);
+#endif
     send_all(INVALID_SOCKET,"1");
     for (;;) {
+#ifdef _WIN32
         DWORD available=0;
         if (!PeekNamedPipe(input,nullptr,0,nullptr,&available,nullptr)) break;
         if (available) {
@@ -267,16 +337,32 @@ int solo() {
             if (!ReadFile(input,buf,(std::min)(available,DWORD(sizeof(buf))),&read,nullptr) || !read) break;
             for (DWORD i=0;i<read;++i) receive_byte(players,p,buf[i],encounter);
         }
+#else
+        pollfd input{STDIN_FILENO, POLLIN, 0};
+        if (poll(&input, 1, 0) > 0) {
+            char buf[64];
+            const auto count = read(STDIN_FILENO, buf, sizeof(buf));
+            if (count <= 0) break;
+            for (int i=0; i<count; ++i) receive_byte(players,p,buf[i],encounter);
+        }
+#endif
         if (p.combat) {
             simulate(players,encounter);
             if (!send_all(INVALID_SOCKET,world_state(players,encounter))) break;
         }
+#ifdef _WIN32
         Sleep(33);
+#else
+        usleep(33000);
+#endif
     }
     return 0;
 }
 
 int main(int argc, char** argv) {
+#ifndef _WIN32
+    signal(SIGPIPE, SIG_IGN);
+#endif
     if (argc==2 && std::string_view(argv[1])=="--solo") return solo();
     unsigned short port = 19740;
     bool lan = false;
@@ -299,8 +385,10 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+#ifdef _WIN32
     WSADATA data{};
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return 1;
+#endif
     SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     sockaddr_in address{};
     address.sin_family = AF_INET;
@@ -315,10 +403,15 @@ int main(int argc, char** argv) {
         std::fflush(stdout);  // The local launcher waits for this readiness line.
         Room players{};
         ok = run_room(listener, players, hosted);
-        for (Player& player : players) if (connected(player)) leave(player);
+        for (Player& player : players) if (player.socket != INVALID_SOCKET) leave(player);
     }
+#ifdef _WIN32
     if (!ok) std::fprintf(stderr, "Room socket error: %d\n", WSAGetLastError());
     if (listener != INVALID_SOCKET) closesocket(listener);
     WSACleanup();
+#else
+    if (!ok) std::perror("Room socket");
+    closesocket(listener);
+#endif
     return ok ? 0 : 1;
 }

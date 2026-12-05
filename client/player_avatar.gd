@@ -1,8 +1,8 @@
 extends Node3D
 
 const SKINS := {
-	"W": preload("res://素材/角色/卡提希娅/warrior.tscn"),
-	"M": preload("res://素材/角色/守岸人/shorekeeper.glb"),
+	"W": "res://素材/角色/卡提希娅/warrior.tscn",
+	"M": "res://素材/角色/守岸人/shorekeeper.glb",
 }
 const ROLE_NAMES := {"W": "卡提希娅", "M": "守岸人"}
 const COLORS := [Color("#86ddff"), Color("#ffd180"), Color("#bef095")]
@@ -12,6 +12,7 @@ const SLASH := preload("res://slash.tres")
 const CAST := preload("res://cast.tres")
 
 const STAFF := preload("res://素材/装备/staff.glb")
+var sprite: AnimatedSprite3D
 var wand: Node3D
 var target_height := 0.0
 var seat: int
@@ -103,12 +104,43 @@ func update_from_server(new_role: String, units: int) -> void:
 	show()
 
 
+static func vm_sprite(role_id: String) -> AnimatedSprite3D:
+	var texture := load("res://vm_art/" + role_id + ".png") as Texture2D
+	var frames := SpriteFrames.new()
+	var clips := [&"idle", &"run", &"strike"]
+	for row in clips.size():
+		var clip: StringName = clips[row]
+		frames.add_animation(clip)
+		frames.set_animation_loop(clip, clip != &"strike")
+		frames.set_animation_speed(clip, [5.0, 12.0, 19.0][row])
+		for col in 8:
+			var cell := AtlasTexture.new()
+			cell.atlas = texture
+			cell.region = Rect2(col*256, row*256, 256, 256)
+			frames.add_frame(clip,cell)
+	var view := AnimatedSprite3D.new()
+	view.sprite_frames = frames
+	view.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD
+	view.pixel_size = 3.6/256.0
+	view.position.y = 1.42
+	view.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
+	view.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	view.play(&"idle")
+	return view
+
 func set_skin(new_role: String) -> void:
 	role = new_role
 	if is_instance_valid(model):
 		remove_child(model)
 		model.queue_free()
-	var skin: PackedScene = SKINS[role]
+	marker.position.y = 2.76
+	if OS.get_name() == "Linux":
+		model = Node3D.new()
+		add_child(model)
+		sprite = vm_sprite(role)
+		model.add_child(sprite)
+		return
+	var skin: PackedScene = load(SKINS[role])
 	model = skin.instantiate() as Node3D
 	model.scale = Vector3.ONE * 0.86
 	add_child(model)
@@ -132,7 +164,7 @@ func set_skin(new_role: String) -> void:
 
 
 func _process(delta: float) -> void:
-	if not visible or animator == null:
+	if not visible or (animator == null and sprite == null):
 		return
 	position.y = lerpf(position.y,target_height,1-exp(-26*delta))
 	dash_settle = maxf(0.0, dash_settle - delta)
@@ -141,6 +173,11 @@ func _process(delta: float) -> void:
 	var lean := -0.32*facing if evading else 0.0
 	model.rotation.z = lerp_angle(model.rotation.z, lean, 1.0-exp(-22.0*delta))
 	moving_for = maxf(0.0, moving_for - delta)
+	if sprite != null:
+		sprite.flip_h = facing < 0
+		if sprite.animation != &"strike" or not sprite.is_playing():
+			sprite.play(&"run" if moving_for > 0.0 else &"idle")
+		return
 	if animator.is_playing() and animator.current_animation == &"combat/strike":
 		return
 	var clip := &"Running_A" if moving_for > 0.0 else &"Idle"
@@ -148,6 +185,11 @@ func _process(delta: float) -> void:
 		animator.play(clip, 0.10)
 
 func play_strike(direction: float, speed := 1.0) -> bool:
+	if visible and sprite != null:
+		sprite.flip_h = direction < 0
+		sprite.stop()
+		sprite.play(&"strike",speed)
+		return true
 	if not visible or not is_instance_valid(animator):
 		return false
 	animator.stop()
@@ -161,7 +203,7 @@ func attack(direction: float) -> void:
 	if role == "M":
 		var casting_model := model
 		await get_tree().create_timer(0.12).timeout
-		if not visible or model != casting_model or not is_instance_valid(wand): return
+		if not visible or model != casting_model or (sprite == null and not is_instance_valid(wand)): return
 	var fx := MeshInstance3D.new()
 	get_parent().add_child(fx)
 	fx.position = position + Vector3(direction * 0.45, 1.25, 0.32)
@@ -186,7 +228,7 @@ func attack(direction: float) -> void:
 		fx.rotation.z = direction * 0.45
 		tween.tween_property(fx,"rotation:z",-direction*0.6,0.22)
 	else:
-		fx.global_position = wand.to_global(Vector3(0,0.95,0))
+		fx.global_position = global_position + Vector3(direction*0.65,1.65,0.32) if sprite != null else wand.to_global(Vector3(0,0.95,0))
 		fx.mesh = SphereMesh.new()
 		fx.scale = Vector3(0.85,0.27,0.27)
 		mat.albedo_color = Color("#74eaff")

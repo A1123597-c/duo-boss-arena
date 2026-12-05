@@ -17,7 +17,45 @@ var hit_material := StandardMaterial3D.new()
 var hit_meshes: Array[MeshInstance3D] = []
 var flash_left := 0.0
 
+var sprite: AnimatedSprite3D
+static var scout_frames: SpriteFrames
+
+func make_sprite() -> AnimatedSprite3D:
+	if scout_frames == null:
+		scout_frames = SpriteFrames.new()
+		var atlas := load("res://vm_art/scout.png") as Texture2D
+		var names := [&"idle",&"walk",&"slice",&"chop",&"shock",&"hit"]
+		for row in names.size():
+			var clip: StringName = names[row]
+			scout_frames.add_animation(clip)
+			scout_frames.set_animation_loop(clip,row < 2)
+			scout_frames.set_animation_speed(clip,[6.0,12.0,14.0,9.5,8.0,40.0][row])
+			for col in 8:
+				var cell := AtlasTexture.new()
+				cell.atlas = atlas
+				cell.region = Rect2(col*256,row*256,256,256)
+				scout_frames.add_frame(clip,cell)
+	var view := AnimatedSprite3D.new()
+	view.sprite_frames = scout_frames
+	view.pixel_size = 3.6/256.0
+	view.position.y = 1.42
+	view.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
+	view.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	view.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD
+	view.play(&"idle")
+	return view
+
 func _ready() -> void:
+	if OS.get_name() == "Linux":
+		body = Node3D.new()
+		add_child(body)
+		sprite = make_sprite()
+		body.add_child(sprite)
+	else:
+		build_skeleton()
+	build_indicators()
+
+func build_skeleton() -> void:
 	body = BODY.instantiate()
 	add_child(body)
 	animation = body.find_child("AnimationPlayer",true,false)
@@ -28,6 +66,8 @@ func _ready() -> void:
 	rig.add_child(hand)
 	hand.bone_name = "handslot.r"
 	hand.add_child(AXE.instantiate())
+
+func build_indicators() -> void:
 	add_child(bar)
 	bar.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	bar.font_size = 32
@@ -102,7 +142,15 @@ func sync(data: PackedStringArray) -> void:
 	binding.visible = hp > 0 and data.size() >= 10 and data[8].to_int() > 0
 	var stagger_ticks := data[9].to_int() if data.size() >= 10 else 0
 	if swing_id < 0 or binding.visible or stagger_ticks > 0: position = target
-	if stagger_ticks > 0 and not staggered:
+	if sprite != null:
+		sprite.flip_h = data[3].to_int() < 0
+		if stagger_ticks > 0 and not staggered:
+			sprite.stop()
+			sprite.play(&"hit")
+		elif (swing_id >= 0 and count != swing_id) or (swing_id < 0 and charging):
+			sprite.stop()
+			sprite.play(&"shock" if shock else (&"chop" if big else &"slice"))
+	elif stagger_ticks > 0 and not staggered:
 		var hit := animation.get_animation(&"Hit_A")
 		animation.play(&"Hit_A", 0.015)
 		animation.speed_scale = hit.length / 0.2
@@ -134,6 +182,10 @@ func _process(delta: float) -> void:
 	if staggered: return
 	var moving := not binding.visible and position.distance_to(target)>0.025
 	position = position.lerp(target,1-exp(-18*delta))
+	if sprite != null:
+		if sprite.animation in [&"idle",&"walk"] or not sprite.is_playing():
+			sprite.play(&"walk" if moving else &"idle")
+		return
 	if animation.is_playing() and animation.current_animation == attack_clip: return
 	var clip := &"Walking_A" if moving else &"Idle_Combat"
 	if animation.current_animation != clip:

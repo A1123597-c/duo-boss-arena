@@ -46,7 +46,7 @@ func _ready() -> void:
 	panorama.shaded = false
 	panorama.transparent = false
 	add_child(panorama)
-	for i in range(-4,5):
+	for i in range(-4,5, 3 if OS.get_name() == "Linux" else 1):
 		var x := i * 7.0
 		if i%3 == 0:
 			prop(ARCH, Vector3(x-3, -0.8, -9),0.55)

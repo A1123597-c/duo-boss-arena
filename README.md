@@ -1,20 +1,26 @@
 # 双人联机 Boss 挑战
 
-**Windows x64 发行版为 v2.0.0。** 双击 `build/windows/v2.0.0/双人Boss挑战.exe` 开始游戏。把这一个文件复制到另一台 Windows 电脑或虚拟机即可联机，Godot 运行时、游戏资源和 C++ 房间服都在包内。修改源码后可用根目录的「启动开发版.cmd」试玩。GitHub 上一版源码的改动见 [v1.1.0 更新说明](docs/v1.1.0更新说明.md)。
+**v2.0.3 支持 Windows x64 与 32 位 Linux（i686）跨平台联机。** Windows 下载后双击 EXE。Linux 将压缩包解到一个文件夹，在其中运行 `./play`。两个发行包都带有 C++ 房间服，可以创建房间或加入队友的房间。
 
 这是一个横版 2.5D 网络游戏课程项目。Godot 绘制 3D 角色和庭院，镜头从侧面跟随本机玩家。联机时，每个窗口都是独立的 TCP 客户端，C++ 房间服负责分配座位、更新位置、推进怪物 AI、判定伤害并广播战况。开发版中，玩家走进金色光圈会召出两只斥候，清场后获得全队攻击加成，再挑战骷髅守卫。
 
-[下载 v2.0.0 Windows x64 程序](https://github.com/A1123597-c/duo-boss-arena/releases/download/v2.0.0/DuoBossArena-v2.0.0-Windows-x64.exe)
+[下载 Windows x64](https://github.com/A1123597-c/duo-boss-arena/releases/download/v2.0.3/DuoBossArena-v2.0.3-Windows-x64.exe) · [下载 Linux i686](https://github.com/A1123597-c/duo-boss-arena/releases/download/v2.0.3/DuoBossArena-v2.0.3-Linux-i686.tar.gz) · [v2.0.3 更新说明](https://github.com/A1123597-c/duo-boss-arena/releases/tag/v2.0.3)
+
+## v2.0.3 断线退房
+
+返回菜单或关掉窗口时，客户端发送离房指令。房间服收到指令、TCP 断开或收发失败后释放座位，向其他玩家广播新的在线名单。队友的画面会移除角色和血条，在线人数随之更新。新玩家可以补位，房主关闭客户端后，只要房间服所在的电脑仍在线，其他人就能继续这场战斗。
+
+新版客户端每 2 秒自动发送一次心跳。网络中断、没有收到 TCP 断开通知时，房间服在距最后一次心跳 15 秒后清理该玩家。玩家站着不动、打开聊天或把窗口放在后台也会发送心跳。两端使用 v2.0.3 并重新开房即可启用这项保护。
 
 ![第一版职业选择界面，法师守岸人的游戏内预览](docs/职业选择.png)
 
 ## 给接手开发的 AI
 
-当前工程位于 `E:\课设\duo-boss-arena`。本次发行的源码标签为 v2.0.0，独立程序见本页下载链接。接手时先运行 `git status --short`，保留已修改和未跟踪的文件。此前的需求与设计决定见[新对话交接提示词](docs/新对话交接提示词.md)。
+当前工程位于 `E:\课设\duo-boss-arena`，源码标签为 `v2.0.3`。接手时先运行 `git status --short`，保留已修改和未跟踪的文件。此前的需求与设计决定见[新对话交接提示词](docs/新对话交接提示词.md)。
 
 - 改战斗规则先看 `server/encounter.h` 和 `server/combat_skills.h`，改网络收发看 `server/main.cpp`。Godot 的 `client/arena.gd` 发送玩家输入、接收房间快照，角色和特效脚本负责呈现结果。
 - 改过 C++ 后，在仓库根目录运行 `.\tools\build_server.ps1`，再双击「启动开发版.cmd」并重新开房。技能、关卡和聊天回归分别运行 `python tools/test_combat_skills.py`、`python tools/test_encounter.py`、`python tools/test_chat.py`，三个脚本都会自行开测试房间。
-- 已用同一台宿主机上的两份独立 EXE，经 VMware 虚拟网卡地址完成双人进房，并验证定身和硬直。真实虚拟机、两台物理电脑之间的联机仍待实测。护盾已决定暂缓，Boss 印记连携只是讨论过的想法。
+- 已在 Windows 宿主机与 Ubuntu 16.04 i686 虚拟机之间实测联机。两端的发行版加入 Linux 房间后，分别强制结束客户端，都能释放座位。Windows 双客户端还验证了返回菜单、角色消失、人数刷新，以及房主退出后队友继续移动。
 
 ## 第二版战斗操作
 
@@ -38,7 +44,7 @@
 
 ## 宿主机和 VMware 虚拟机联机
 
-宿主机先创建房间并进入庭院。在虚拟机里双击同一份第二版 EXE，选择「联机游戏 → 加入房间」。两端使用同一个 TCP 端口，默认 `19740`。主机地址可以在宿主机的 `ipconfig` 输出里查到。
+宿主机先创建房间并进入庭院。在虚拟机中启动对应系统的游戏，选择「联机游戏 → 加入房间」。两端使用同一个 TCP 端口，默认 `19740`。Windows 房主用 `ipconfig` 查看网卡的 IPv4，Ubuntu 房主用 `hostname -I` 查看地址。Linux i686 包保留虚拟机适用的低开销角色动画、合批地面和帧率显示。
 
 | 虚拟机网络模式 | 在虚拟机游戏中填写的主机地址 |
 | --- | --- |
@@ -46,13 +52,13 @@
 | 仅主机（默认 VMnet1） | 宿主机 VMware Network Adapter VMnet1 的 IPv4 |
 | 桥接 | 宿主机与虚拟机同网段的 Wi-Fi 或以太网 IPv4 |
 
-进场后顶部应显示 `2/3 在线`。若连接超时，在虚拟机的 PowerShell 用 `Test-NetConnection <宿主机地址> -Port 19740` 检查连通性。若结果为 `False`，核对所选网卡、房主是否已经进场，以及宿主机防火墙是否允许来自该虚拟网段的 TCP 19740 入站。
+进场后顶部应显示 `2/3 在线`。若连接超时，检查所选网卡、房主是否已经进场，以及房主的防火墙是否允许该网段的 TCP 19740 入站。
 
 ## 目录和代码入口
 
 | 位置 | 作用 |
 | --- | --- |
-| [server/main.cpp](server/main.cpp) | C++17 / Winsock 房间服。监听 TCP 连接，用 `select` 处理多个客户端，为新玩家分配座位，处理移动、转职、掉线和空位复用。 |
+| [server/main.cpp](server/main.cpp) | C++17 房间服。Windows 使用 Winsock，Linux 使用 POSIX Socket。用 `select` 监听多个连接，处理移动、转职、离房、心跳超时和空位复用。 |
 | [server/encounter.h](server/encounter.h) · [combat_skills.h](server/combat_skills.h) | 关卡与怪物 AI、剑波和法阵命中、闪避免伤、冲击波判定及状态广播。 |
 | [client/project.godot](client/project.godot) | Godot 工程入口，指定启动场景、全局会话和渲染器。 |
 | [client/main_menu.tscn](client/main_menu.tscn) · [main_menu.gd](client/main_menu.gd) | 主菜单、单机或联机选择、主机地址和端口输入，以及职业的 3D 预览。 |
@@ -63,6 +69,7 @@
 | [client/素材](client/素材) | 战士模型在 [角色/卡提希娅](client/素材/角色/卡提希娅)，法师模型在 [角色/守岸人](client/素材/角色/守岸人)。同目录下有场景、背景、装备、预备用 Boss 模型及[素材署名](client/素材/来源与使用说明.md)。 |
 | [tools/test_join.py](tools/test_join.py) · [test_three_players.py](tools/test_three_players.py) | Python 协议测试。前者验证两人进房、移动和广播，后者验证第三人中途加入、切换职业、满房拒绝及离房后补位。 |
 | [tools/test_combat_skills.py](tools/test_combat_skills.py) | 运行 `python tools/test_combat_skills.py`，用三个 TCP 客户端检查技能伤害、闪避、无敌、怪物出招及中途入场。 |
+| [tools/test_disconnect.py](tools/test_disconnect.py) | 在 Windows 运行 `python tools/test_disconnect.py`，或在 Linux 运行 `python3 tools/test_disconnect.py --server ./room-linux`。自动创建临时房间，验证主动离房、连接重置、静默超时、空闲玩家保留和座位复用。 |
 | [tools/export_windows.ps1](tools/export_windows.ps1) · [client/export_presets.cfg](client/export_presets.cfg) | 编译 C++ 房间服，将它和用到的游戏资源一起导出成单个 Windows x64 EXE。 |
 
 例如，玩家按 **D** 时，`arena.gd` 发送一个字节 `R`，`server/main.cpp` 更新该座位的位置，并向房间内订阅状态的客户端广播一行快照。收到 `ROOM W:1 M:0 -` 时，两个窗口都会显示一号位战士向右走了一格、二号位法师在起点、三号位空闲。
@@ -75,9 +82,11 @@ Windows 开发环境使用 **Godot 4.7.2 Standard**、对应版本的 Windows �
 
 ```powershell
 $godot = 'E:\Godot\Godot_v4.7.2-stable_win64_console.exe'
-.\tools\export_windows.ps1 -GodotPath $godot -Version v2.0.0
+.\tools\export_windows.ps1 -GodotPath $godot -Version v2.0.3
 ```
 
-第二版成品在 `build/windows/v2.0.0/双人Boss挑战.exe`。脚本同时生成 `build/room.exe`，可单独启动服务端调试。用 Godot 导入 `client/project.godot` 并按 **F6** 运行当前场景，或按 **F5** 从主菜单开始。导出脚本按版本分别保存文件，每次新构建可使用新的版本号。
+Windows 成品在 `build/windows/v2.0.3/双人Boss挑战.exe`。脚本同时生成 `build/room.exe`，可单独启动服务端调试。用 Godot 导入 `client/project.godot` 并按 **F5** 从主菜单开始，也可双击根目录的「启动开发版.cmd」。已有该版本的 EXE 时，导出脚本要求使用新版本号。
+
+Linux i686 客户端使用 Godot 的 `Linux x86_32` 导出预设。发行包里的 `room-linux` 是单独编译的 32 位 C++ 服务端。Ubuntu 16.04 使用包内的 `runtime/` 兼容库，请将它和 `play`、`DuoBossArena-i686`、`room-linux` 放在同一个目录。
 
 测试网络协议时，在一个终端运行 `.\build\room.exe`，再在另一个终端运行 `python tools/test_join.py`。两人断开后房间进程会退出。重新启动空房间，运行 `python tools/test_three_players.py` 即可验证三人场景。

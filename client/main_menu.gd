@@ -26,6 +26,10 @@ var class_m: Button
 
 
 func _ready() -> void:
+	if OS.get_name() == "Linux":
+		$Sun.shadow_enabled = false
+		get_viewport().scaling_3d_scale = 0.55
+		get_viewport().mesh_lod_threshold = 5.0
 	if Session.read_direct_join():
 		get_tree().call_deferred("change_scene_to_packed", ArenaScene)
 		return
@@ -100,13 +104,17 @@ func preview(which: String) -> void:
 		if is_instance_valid(model):
 			stage.remove_child(model)
 			model.queue_free()
-		var skin: PackedScene = Avatar.SKINS[which]
-		model = skin.instantiate()
-		stage.add_child(model)
-		model.rotation.y = -0.33
-		var animator := model.find_child("AnimationPlayer", true, false) as AnimationPlayer
-		animator.get_animation(&"Idle").loop_mode = Animation.LOOP_LINEAR
-		animator.play(&"Idle")
+		if OS.get_name() == "Linux":
+			model = Avatar.vm_sprite(which)
+			stage.add_child(model)
+		else:
+			var skin: PackedScene = load(Avatar.SKINS[which])
+			model = skin.instantiate()
+			stage.add_child(model)
+			model.rotation.y = -0.33
+			var animator := model.find_child("AnimationPlayer", true, false) as AnimationPlayer
+			animator.get_animation(&"Idle").loop_mode = Animation.LOOP_LINEAR
+			animator.play(&"Idle")
 		shown_role = which
 	caption.text = Avatar.ROLE_NAMES[which]
 	subcaption.text = "战士" if which == "W" else "法师"

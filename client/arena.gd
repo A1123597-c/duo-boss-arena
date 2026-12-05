@@ -5,6 +5,8 @@ const FLOOR := preload("res://素材/场景/floor_tile_large.glb")
 const FOUNDATION := preload("res://素材/场景/floor_foundation_front.glb")
 const CLASS_NAMES := {"W": "战士 · 卡提希娅", "M": "法师 · 守岸人"}
 const CAPACITY := 3
+const HEARTBEAT_INTERVAL_MS := 2000
+const SERVER_SILENCE_MS := 15000
 const RoomHost := preload("res://room_host.gd")
 
 const Ruins := preload("res://ruins.gd")
@@ -22,6 +24,8 @@ var host_process: RefCounted
 var waiting_for_host := false
 var admitted := false
 var connect_deadline := 0
+var next_heartbeat := 0
+var last_snapshot := 0
 
 @onready var camera: Camera3D = $Camera
 @onready var status_label: Label = %Status
@@ -41,23 +45,65 @@ func place(asset: PackedScene, at: Vector3) -> void:
 	node.position = at
 
 
+# Draw all copies of a stone mesh together while preserving its UVs and materials.
+func batch_tiles(asset: PackedScene, positions: Array[Vector3]) -> void:
+	var source := asset.instantiate() as Node3D
+	$Courtyard.add_child(source)
+	var parts := source.find_children("*","MeshInstance3D",true,false)
+	if source is MeshInstance3D: parts.append(source)
+	for part: MeshInstance3D in parts:
+		if part.mesh == null: continue
+		var copies := MultiMesh.new()
+		copies.transform_format = MultiMesh.TRANSFORM_3D
+		copies.mesh = part.mesh
+		copies.instance_count = positions.size()
+		for i in positions.size():
+			copies.set_instance_transform(i, Transform3D(Basis.IDENTITY,positions[i])*part.global_transform)
+		var batch := MultiMeshInstance3D.new()
+		batch.multimesh = copies
+		batch.material_override = part.material_override
+		batch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		$Courtyard.add_child(batch)
+	source.free()
+
 func _ready() -> void:
+	if OS.get_name() == "Linux":
+		$Sun.shadow_enabled = false
+		get_viewport().scaling_3d_scale = 0.55
+		get_viewport().mesh_lod_threshold = 5.0
 	%Chat.submitted.connect(send_command)
 	%ChatToggle.disabled = true
 	add_child(terrain)
 	%BossHealth.hide()
 	camera.look_at(Vector3(0, 1.45, 0))
 	%Leave.pressed.connect(leave_game)
-	for tile in range(-6, 7):
-		for row in range(3):
-			place(FLOOR, Vector3(tile * 4.0, 0, -row * 4.0))
-	for stone in range(-13, 14):
-		place(FOUNDATION, Vector3(stone * 2.0, -2.14, 1.0))
+	if OS.get_name() == "Linux":
+		var tiles: Array[Vector3] = []
+		var stones: Array[Vector3] = []
+		for tile in range(-6,7):
+			for row in 3: tiles.append(Vector3(tile*4.0,0,-row*4.0))
+		for stone in range(-13,14): stones.append(Vector3(stone*2.0,-2.14,1))
+		batch_tiles(FLOOR, tiles)
+		batch_tiles(FOUNDATION, stones)
+		var env: Environment = $Environment.environment
+		env.background_mode = Environment.BG_COLOR
+		env.background_color = Color("#879da7")
+		env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+		env.sky = null
+		frame_label = Label.new()
+		$HUD.add_child(frame_label)
+		frame_label.position = Vector2(14,52)
+		frame_label.add_theme_constant_override("outline_size",4)
+		frame_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		frame_start = Time.get_ticks_msec()
+	else:
+		for tile in range(-6, 7):
+			for row in range(3):
+				place(FLOOR, Vector3(tile * 4.0, 0, -row * 4.0))
+		for stone in range(-13, 14):
+			place(FOUNDATION, Vector3(stone * 2.0, -2.14, 1.0))
 	for number in range(1, CAPACITY + 1):
-		var actor := Avatar.new()
-		add_child(actor)
-		actor.setup(number)
-		avatars.append(actor)
+		avatars.append(create_avatar(number))
 	warrior.pressed.connect(send_command.bind("W"))
 	mage.pressed.connect(send_command.bind("M"))
 	offline = Session.mode == Session.Mode.SOLO
@@ -90,7 +136,26 @@ func leave_game() -> void:
 	get_tree().change_scene_to_file("res://main_menu.tscn")
 
 
+func create_avatar(number: int) -> Avatar:
+	var actor := Avatar.new()
+	add_child(actor)
+	actor.setup(number)
+	return actor
+
+
+func clear_seat(index: int) -> void:
+	var actor := avatars[index]
+	if not actor.visible:
+		return
+	actor.hide()
+	remove_child(actor)
+	actor.queue_free()
+	avatars[index] = create_avatar(index + 1)
+
+
 func _exit_tree() -> void:
+	if admitted and not offline and peer.get_status() == StreamPeerTCP.STATUS_CONNECTED:
+		peer.put_data("Q".to_ascii_buffer())
 	peer.disconnect_from_host()
 	if not solo_child.is_empty():
 		solo_child.stdio.close()
@@ -102,6 +167,18 @@ func _exit_tree() -> void:
 
 func stop_connection(message: String) -> void:
 	status_label.text = message
+	seat = 0
+	for i in avatars.size():
+		clear_seat(i)
+	for enemy in enemies:
+		enemy.hide()
+		enemy.queue_free()
+	enemies.clear()
+	update_effects(PackedStringArray(["FX"]))
+	%AbilityBar.hide()
+	%BossHealth.hide()
+	%BossName.text = ""
+	%Reward.text = ""
 	warrior.disabled = true
 	mage.disabled = true
 	%Chat.set_open(false)
@@ -131,6 +208,7 @@ func read_messages() -> void:
 	if data.is_empty():
 		return
 	consume(data)
+	last_snapshot = Time.get_ticks_msec()
 
 
 func consume(data: PackedByteArray) -> void:
@@ -145,7 +223,8 @@ func consume(data: PackedByteArray) -> void:
 		admitted = true
 		%ChatToggle.disabled = false
 		if not offline: peer.set_no_delay(true)
-		send_command("C")
+		send_command("C" if offline else "CH")
+		next_heartbeat = Time.get_ticks_msec() + HEARTBEAT_INTERVAL_MS
 		send_command(Session.role if CLASS_NAMES.has(Session.role) else "V")
 	var end := incoming.find("\n")
 	while end >= 0:
@@ -193,7 +272,7 @@ func apply_snapshot(line: String) -> void:
 	for i in CAPACITY:
 		var token := fields[i + 1]
 		if token == "-":
-			avatars[i].hide()
+			clear_seat(i)
 			continue
 		var pair := token.split(":")
 		if pair.size() != 2 or not CLASS_NAMES.has(pair[0]) or not pair[1].is_valid_int():
@@ -260,6 +339,8 @@ func update_world(fields: PackedStringArray) -> void:
 		phase = new_phase
 	terrain.seal.visible = phase == 0 and terrain.loaded
 	for i in CAPACITY:
+		if not avatars[i].visible:
+			continue
 		var values := fields[i+3].split(":")
 		avatars[i].target_height = values[0].to_float()
 		avatars[i].set_health(values[1].to_int())
@@ -319,7 +400,25 @@ func _input(event: InputEvent) -> void:
 	send_command(command)
 
 
+var frame_label: Label
+var frame_start := 0
+var frame_count := 0
+
 func _process(delta: float) -> void:
+	if frame_label != null:
+		frame_count += 1
+		var now := Time.get_ticks_msec()
+		if now-frame_start >= 1000:
+			var fps := 1000.0*frame_count/(now-frame_start)
+			frame_label.text = "%.0f FPS" % fps
+			if OS.get_cmdline_user_args().has("--measure-fps"):
+				var sample := FileAccess.open("user://vm-fps.csv",FileAccess.READ_WRITE)
+				if sample == null: sample = FileAccess.open("user://vm-fps.csv",FileAccess.WRITE)
+				if sample != null:
+					sample.seek_end()
+					sample.store_line("%d,%.1f,%s" % [phase,fps,RenderingServer.get_video_adapter_name()])
+			frame_start = now
+			frame_count = 0
 	if waiting_for_host:
 		var state: int = host_process.ready_state()
 		if state == 0:
@@ -348,6 +447,14 @@ func _process(delta: float) -> void:
 			stop_connection("连接已关闭。" if admitted else "未能连接房间，请确认房主已创建房间。")
 			return
 		read_messages()
+		if not is_processing(): return
+		var now := Time.get_ticks_msec()
+		if admitted and now - last_snapshot >= SERVER_SILENCE_MS:
+			stop_connection("房间连接超时，请返回菜单重新加入。")
+			return
+		if admitted and now >= next_heartbeat:
+			send_command("H")
+			next_heartbeat = now + HEARTBEAT_INTERVAL_MS
 	if seat < 1 or seat > CAPACITY or not is_processing():
 		return
 	var mine := avatars[seat - 1]

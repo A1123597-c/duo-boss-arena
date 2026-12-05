@@ -8,6 +8,8 @@ var deadline := 0
 
 
 func executable() -> String:
+	if OS.get_name() == "Linux":
+		return OS.get_executable_path().get_base_dir().path_join("room-linux")
 	if not FileAccess.file_exists(BUNDLED_SERVER):
 		return ProjectSettings.globalize_path("res://../build/room.exe") if OS.has_feature("editor") else ""
 	var digest := FileAccess.get_sha256(BUNDLED_SERVER)

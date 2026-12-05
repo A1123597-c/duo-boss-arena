@@ -53,7 +53,7 @@ double xpos(const Room& room, const Player& p) {
     return spawn[&p-room.data()] + p.x*0.2;
 }
 void broadcast(Room& room, const std::string& line) {
-    for (auto& p : room) if (connected(p) && p.combat) send_all(p.socket,line);
+    for (auto& p : room) if (connected(p) && p.combat) send_to(p,line);
 }
 #include "combat_skills.h"
 
@@ -85,7 +85,7 @@ void send_level(Player& p) {
     out << "LEVEL " << seal_x;
     for (const auto& s : surfaces)
         out << ' ' << s.left << ':' << s.right << ':' << s.low << ':' << s.high << ':' << s.platform;
-    send_all(p.socket,out.str()+"\n");
+    send_to(p,out.str()+"\n");
 }
 void strike(Room& room, Player& p, Encounter& e) {
     auto now = std::chrono::steady_clock::now();

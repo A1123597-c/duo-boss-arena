@@ -54,7 +54,7 @@ void cast_skill(Room& room, Player& player, Encounter& e) {
             }
         }
         if (nearest < 0) {
-            send_all(player.socket, "NO_TARGET\n");
+            send_to(player, "NO_TARGET\n");
             return;
         }
         const auto& enemy = e.enemies[nearest];
