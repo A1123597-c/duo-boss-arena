@@ -1,0 +1,9 @@
+/build/
+/client/.godot/
+/client/native/room.bin
+/.vs/
+/.idea/
+**/__pycache__/
+/本地参考素材/
+/双人联机Boss挑战_开发进度与实施计划.docx
+/~$*.docx

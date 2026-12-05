@@ -1,0 +1,18 @@
+config_version=5
+
+[application]
+config/name="双人联机 Boss 挑战"
+config/use_custom_user_dir=true
+config/custom_user_dir_name="DuoBossArena"
+run/main_scene="res://main_menu.tscn"
+
+[autoload]
+Session="*res://session.gd"
+
+[display]
+window/size/viewport_width=960
+window/size/viewport_height=540
+window/stretch/mode="canvas_items"
+
+[rendering]
+renderer/rendering_method="gl_compatibility"

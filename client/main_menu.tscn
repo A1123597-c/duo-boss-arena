@@ -1,0 +1,184 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://main_menu.gd" id="1"]
+[ext_resource type="PackedScene" path="res://素材/场景/wall_archedwindow_open.glb" id="arch"]
+
+[sub_resource type="Environment" id="Env"]
+background_mode = 1
+background_color = Color(0.067,0.115,0.157,1)
+ambient_light_source = 2
+ambient_light_color = Color(0.71,0.81,0.93,1)
+ambient_light_energy = 0.65
+fog_enabled = true
+fog_light_color = Color(0.14,0.23,0.29,1)
+fog_density = 0.027
+
+[sub_resource type="StandardMaterial3D" id="GroundMat"]
+albedo_color = Color(0.085,0.14,0.18,1)
+roughness = 0.84
+
+[sub_resource type="PlaneMesh" id="FloorMesh"]
+material = SubResource("GroundMat")
+size = Vector2(80,80)
+
+[sub_resource type="StandardMaterial3D" id="StageMat"]
+albedo_color = Color(0.24,0.32,0.35,1)
+roughness = 0.67
+
+[sub_resource type="StandardMaterial3D" id="RimMat"]
+albedo_color = Color(0.57,0.44,0.27,1)
+metallic = 0.35
+
+[sub_resource type="CylinderMesh" id="StageMesh"]
+material = SubResource("StageMat")
+top_radius = 1.28
+bottom_radius = 1.33
+height = 0.12
+radial_segments = 64
+
+[sub_resource type="CylinderMesh" id="RimMesh"]
+material = SubResource("RimMat")
+top_radius = 1.32
+bottom_radius = 1.32
+height = 0.025
+radial_segments = 64
+
+[sub_resource type="Gradient" id="Fade"]
+offsets = PackedFloat32Array(0,0.30,0.59,0.77,1)
+colors = PackedColorArray(0.034,0.07,0.098,0.99, 0.036,0.072,0.10,0.97, 0.04,0.08,0.11,0.42, 0.04,0.08,0.11,0.0, 0.04,0.08,0.11,0.0)
+
+[sub_resource type="GradientTexture2D" id="FadeTexture"]
+gradient = SubResource("Fade")
+width = 640
+height = 2
+fill_from = Vector2(0,0)
+fill_to = Vector2(1,0)
+
+[sub_resource type="SystemFont" id="TextFont"]
+font_names = PackedStringArray("Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC","Arial")
+
+[sub_resource type="SystemFont" id="TitleFont"]
+font_names = PackedStringArray("Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC","Arial")
+font_weight = 700
+
+[sub_resource type="Theme" id="Theme"]
+default_font = SubResource("TextFont")
+default_font_size = 15
+
+[node name="MainMenu" type="Node3D"]
+script = ExtResource("1")
+
+[node name="World" type="WorldEnvironment" parent="."]
+environment = SubResource("Env")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+rotation = Vector3(-0.9,-0.45,0)
+light_color = Color(0.88,0.93,1,1)
+light_energy = 0.65
+shadow_enabled = true
+
+[node name="Camera" type="Camera3D" parent="."]
+position = Vector3(0,1.95,6.6)
+fov = 34
+current = true
+
+[node name="Floor" type="MeshInstance3D" parent="."]
+position = Vector3(0,-0.16,0)
+mesh = SubResource("FloorMesh")
+
+[node name="Plinth" type="MeshInstance3D" parent="."]
+position = Vector3(1.38,-0.06,0)
+mesh = SubResource("StageMesh")
+
+[node name="Brass" type="MeshInstance3D" parent="."]
+position = Vector3(1.38,-0.125,0)
+mesh = SubResource("RimMesh")
+
+[node name="DistantArch" parent="." instance=ExtResource("arch")]
+position = Vector3(1.75,-0.3,-9)
+scale = Vector3(1.45,1.45,1.45)
+
+[node name="Display" type="Node3D" parent="."]
+unique_name_in_owner = true
+position = Vector3(1.38,0,0)
+
+[node name="Canvas" type="CanvasLayer" parent="."]
+
+[node name="Overlay" type="Control" parent="Canvas"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+theme = SubResource("Theme")
+
+[node name="Shade" type="TextureRect" parent="Canvas/Overlay"]
+anchor_right = 1.0
+anchor_bottom = 1.0
+texture = SubResource("FadeTexture")
+expand_mode = 1
+mouse_filter = 2
+
+[node name="Left" type="VBoxContainer" parent="Canvas/Overlay"]
+anchor_top = 0.5
+anchor_bottom = 0.5
+offset_left = 64.0
+offset_right = 420.0
+offset_top = -169.0
+offset_bottom = 169.0
+alignment = 1
+theme_override_constants/separation = 12
+
+[node name="Heading" type="Label" parent="Canvas/Overlay/Left"]
+unique_name_in_owner = true
+theme_override_fonts/font = SubResource("TitleFont")
+theme_override_colors/font_color = Color(0.96,0.96,0.93,1)
+
+[node name="Hint" type="Label" parent="Canvas/Overlay/Left"]
+unique_name_in_owner = true
+autowrap_mode = 3
+theme_override_font_sizes/font_size = 15
+
+[node name="Space" type="Control" parent="Canvas/Overlay/Left"]
+custom_minimum_size = Vector2(0,5)
+mouse_filter = 2
+
+[node name="Actions" type="VBoxContainer" parent="Canvas/Overlay/Left"]
+unique_name_in_owner = true
+theme_override_constants/separation = 8
+
+[node name="Back" type="Button" parent="Canvas/Overlay"]
+unique_name_in_owner = true
+offset_left = 54.0
+offset_top = 21.0
+offset_right = 132.0
+offset_bottom = 57.0
+flat = true
+text = "‹  返回"
+mouse_default_cursor_shape = 2
+
+[node name="Nameplate" type="VBoxContainer" parent="Canvas/Overlay"]
+anchor_left = 1.0
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -255.0
+offset_top = -89.0
+offset_right = -41.0
+offset_bottom = -23.0
+theme_override_constants/separation = 0
+mouse_filter = 2
+
+[node name="Subcaption" type="Label" parent="Canvas/Overlay/Nameplate"]
+unique_name_in_owner = true
+horizontal_alignment = 2
+theme_override_colors/font_color = Color(0.92,0.80,0.58,1)
+
+[node name="Caption" type="Label" parent="Canvas/Overlay/Nameplate"]
+unique_name_in_owner = true
+horizontal_alignment = 2
+theme_override_font_sizes/font_size = 26
+theme_override_fonts/font = SubResource("TitleFont")
+theme_override_colors/font_outline_color = Color(0.06,0.1,0.13,1)
+theme_override_constants/outline_size = 3
+
+[connection signal="pressed" from="Canvas/Overlay/Back" to="." method="back"]

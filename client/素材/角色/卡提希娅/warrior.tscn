@@ -1,0 +1,12 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="PackedScene" path="res://素材/角色/卡提希娅/cartethyia.glb" id="1_model"]
+[ext_resource type="PackedScene" path="res://素材/装备/sword_1handed.glb" id="2_sword"]
+
+[node name="CartethyiaWarrior" instance=ExtResource("1_model")]
+
+[node name="SwordHand" type="BoneAttachment3D" parent="Cartethyia/Skeleton3D"]
+bone_name = "RightHand"
+
+[node name="Sword" parent="Cartethyia/Skeleton3D/SwordHand" instance=ExtResource("2_sword")]
+transform = Transform3D(-0.236966, -0.034071, -0.310404, -0.348504, -0.514329, 0.322507, -0.282945, 0.306097, 0.182405, -0.117850, -0.110433, 0.042251)

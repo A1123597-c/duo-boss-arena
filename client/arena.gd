@@ -1,0 +1,208 @@
+extends Node3D
+
+const Avatar := preload("res://player_avatar.gd")
+const FLOOR := preload("res://素材/场景/floor_tile_large.glb")
+const FOUNDATION := preload("res://素材/场景/floor_foundation_front.glb")
+const ARCH := preload("res://素材/场景/wall_archedwindow_open.glb")
+const PILLAR := preload("res://素材/场景/pillar_decorated.glb")
+const BLUE_BANNER := preload("res://素材/场景/banner_patternB_blue.glb")
+const RED_BANNER := preload("res://素材/场景/banner_patternB_red.glb")
+const CLASS_NAMES := {"W": "战士 · 卡提希娅", "M": "法师 · 守岸人"}
+const CAPACITY := 3
+const RoomHost := preload("res://room_host.gd")
+
+var offline := false
+var local_x := 0
+var local_role := "W"
+var host_process: RefCounted
+var waiting_for_host := false
+var admitted := false
+var connect_deadline := 0
+
+@onready var camera: Camera3D = $Camera
+@onready var status_label: Label = %Status
+@onready var warrior: Button = %Warrior
+@onready var mage: Button = %Mage
+
+var avatars: Array[Avatar] = []
+var peer := StreamPeerTCP.new()
+var seat := 0
+var incoming := ""
+var move_delay := 0.0
+
+
+func place(asset: PackedScene, at: Vector3) -> void:
+	var node := asset.instantiate() as Node3D
+	$Courtyard.add_child(node)
+	node.position = at
+
+
+func _ready() -> void:
+	camera.look_at(Vector3(0, 1.45, 0))
+	%Leave.pressed.connect(leave_game)
+	for tile in range(-6, 7):
+		for row in range(3):
+			place(FLOOR, Vector3(tile * 4.0, 0, -row * 4.0))
+	for stone in range(-13, 14):
+		place(FOUNDATION, Vector3(stone * 2.0, -2.14, 1.0))
+	for bay in range(-3, 4):
+		var x := bay * 8.0
+		place(ARCH, Vector3(x, -0.18, -7))
+		place(PILLAR, Vector3(x - 2.65, -0.18, -6.6))
+		var banner := BLUE_BANNER if bay % 2 == 0 else RED_BANNER
+		place(banner, Vector3(x - 2.65, -0.15, -5.95))
+	for number in range(1, CAPACITY + 1):
+		var actor := Avatar.new()
+		add_child(actor)
+		actor.setup(number)
+		avatars.append(actor)
+	warrior.pressed.connect(send_command.bind("W"))
+	mage.pressed.connect(send_command.bind("M"))
+	offline = Session.mode == Session.Mode.SOLO
+	if offline:
+		seat = 1
+		local_role = Session.role if CLASS_NAMES.has(Session.role) else "W"
+		update_solo()
+		camera.position.x = avatars[0].position.x
+		return
+	if Session.mode == Session.Mode.HOST:
+		host_process = RoomHost.new()
+		if not host_process.start(Session.port):
+			stop_connection(host_process.message)
+			return
+		status_label.text = "正在创建房间…"
+		waiting_for_host = true
+	else:
+		connect_to_room()
+
+
+func connect_to_room() -> void:
+	connect_deadline = Time.get_ticks_msec() + 6500
+	if Session.port < 1 or Session.port > 65535 or peer.connect_to_host(Session.address, Session.port) != OK:
+		stop_connection("连接失败，请检查主机地址和端口。")
+
+
+func update_solo() -> void:
+	apply_snapshot("ROOM %s:%d - -" % [local_role, local_x])
+
+
+func leave_game() -> void:
+	get_tree().change_scene_to_file("res://main_menu.tscn")
+
+
+func _exit_tree() -> void:
+	peer.disconnect_from_host()
+	if host_process:
+		host_process.release(admitted)
+
+
+func stop_connection(message: String) -> void:
+	status_label.text = message
+	warrior.disabled = true
+	mage.disabled = true
+	peer.disconnect_from_host()
+	set_process(false)
+
+
+func send_command(command: String) -> void:
+	if offline:
+		if CLASS_NAMES.has(command):
+			local_role = command
+		elif command == "L" or command == "R":
+			local_x = clampi(local_x + (1 if command == "R" else -1), -100, 100)
+		update_solo()
+		return
+	if seat > 0 and peer.put_data(command.to_ascii_buffer()) != OK:
+		stop_connection("连接已断开，请重新进入房间")
+
+
+func read_messages() -> void:
+	var available := peer.get_available_bytes()
+	if available <= 0:
+		return
+	var result := peer.get_data(available)
+	if result[0] != OK:
+		stop_connection("读取连接失败")
+		return
+	var data: PackedByteArray = result[1]
+	if data.is_empty():
+		return
+	incoming += data.get_string_from_ascii()
+	if seat == 0:
+		seat = incoming.left(1).to_int()
+		incoming = incoming.substr(1)
+		if seat < 1 or seat > CAPACITY:
+			stop_connection("房间已满（3/3）")
+			return
+		status_label.text = "P%d · 已加入房间" % seat
+		admitted = true
+		send_command(Session.role if CLASS_NAMES.has(Session.role) else "V")
+	var end := incoming.find("\n")
+	while end >= 0:
+		apply_snapshot(incoming.left(end))
+		incoming = incoming.substr(end + 1)
+		end = incoming.find("\n")
+
+
+func apply_snapshot(line: String) -> void:
+	var fields := line.split(" ", false)
+	if fields.size() != CAPACITY + 1 or fields[0] != "ROOM":
+		return
+	var count := 0
+	for i in CAPACITY:
+		var token := fields[i + 1]
+		if token == "-":
+			avatars[i].hide()
+			continue
+		var pair := token.split(":")
+		if pair.size() != 2 or not CLASS_NAMES.has(pair[0]) or not pair[1].is_valid_int():
+			return
+		avatars[i].update_from_server(pair[0], pair[1].to_int())
+		count += 1
+	var mine := avatars[seat - 1]
+	if not mine.visible:
+		return
+	if offline:
+		status_label.text = "单机  ·  " + CLASS_NAMES[mine.role]
+	else:
+		status_label.text = "P%d  ·  %s      %d/%d 在线" % [seat, CLASS_NAMES[mine.role], count, CAPACITY]
+	warrior.disabled = false
+	mage.disabled = false
+	warrior.set_pressed_no_signal(mine.role == "W")
+	mage.set_pressed_no_signal(mine.role == "M")
+
+
+func _process(delta: float) -> void:
+	if waiting_for_host:
+		var state: int = host_process.ready_state()
+		if state == 0:
+			return
+		waiting_for_host = false
+		if state < 0:
+			stop_connection(host_process.message)
+			return
+		connect_to_room()
+	if not offline:
+		peer.poll()
+		if not admitted and Time.get_ticks_msec() >= connect_deadline:
+			stop_connection("连接超时，请检查主机地址、端口和房间状态。")
+			return
+		var connection := peer.get_status()
+		if connection == StreamPeerTCP.STATUS_CONNECTING:
+			return
+		if connection != StreamPeerTCP.STATUS_CONNECTED:
+			stop_connection("连接已关闭。" if admitted else "未能连接房间，请确认房主已创建房间。")
+			return
+		read_messages()
+	if seat < 1 or seat > CAPACITY or not is_processing():
+		return
+	var mine := avatars[seat - 1]
+	if not mine.visible:
+		return
+	camera.position.x = lerpf(camera.position.x, mine.position.x, 1.0 - exp(-6.0 * delta))
+	move_delay = maxf(0.0, move_delay - delta)
+	if move_delay <= 0.0:
+		var direction := int(Input.is_key_pressed(KEY_D)) - int(Input.is_key_pressed(KEY_A))
+		if direction != 0:
+			send_command("R" if direction > 0 else "L")
+			move_delay = 0.08
